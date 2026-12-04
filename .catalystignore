@@ -6,3 +6,4 @@ bin/**
 tests/**
 README.md
 .env.example
+.venv/**
