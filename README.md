@@ -40,10 +40,12 @@ Role lists are read at startup, so restart the AppSail after changing them.
 ```bash
 git clone <repo-url> rk-steel-bot
 cd rk-steel-bot
-# Catalyst runs the code from this folder, so the packages are installed into it.
-# They are not in git; see .gitignore.
-pip install -r requirements.txt -t .
+python -m venv .venv
+# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
+
+Use this virtual environment for the tests and for running the bot locally. Use `python -m pip`, because a plain `pip` command is often not on PATH on Windows.
 
 Install the Catalyst CLI (`npm install -g zcatalyst-cli`), then run `catalyst login`. Ask the project owner to add you to the Catalyst project **rk-steel-ops**.
 
@@ -63,9 +65,16 @@ Key switches:
 
 ## Deploy
 
+⚠️ This replaces the live bot that customers use. Run all tests first.
+
+AppSail runs Linux and runs the code from this folder, so just before a deploy, install the **Linux** builds of the packages into it. Git ignores them, and `.catalystignore` keeps `.venv` out of the upload.
+
 ```bash
+python -m pip install -r requirements.txt -t . --platform manylinux2014_x86_64 --python-version 3.13 --implementation cp --only-binary=:all: --upgrade
 catalyst deploy --only appsail:rk-salesiq-bot
 ```
+
+After the deploy, remove those packages, because they stop the tests from running on Windows. First run `git clean -ndX` and read the list it prints. Then run `git clean -fdX`. This also deletes `.venv` and any other git-ignored file, such as a local `.env`, so recreate `.venv` afterwards as described in Setup.
 
 Check it afterwards with `GET /health`. It shows the startup report: item index size, glossary, which tokens are set, delivered recipients and so on.
 

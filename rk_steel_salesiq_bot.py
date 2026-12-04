@@ -420,9 +420,9 @@ _ORDER_STATUS_Q = re.compile(r"\b(order status|status of (?:my |the )?order|wher
 
 
 ROLE_MENUS = {
-    "salesperson": [("new", "New requirement"), ("status", "Estimate / order status"), ("orders", "My sales orders"),
+    "salesperson": [("new", "New requirement"), ("status", "Estimate/orderstatus"), ("orders", "My sales orders"),
                     ("stock", "Stock check")],
-    "admin": [("pricelist", "Upload price list"), ("orders", "Sales orders list"), ("status", "Estimate / order status")],
+    "admin": [("pricelist", "Upload price list"), ("orders", "Sales orders list"), ("status", "Estimate/orderstatus")],
     "dispatch": [("orders", "Order list"), ("find", "Find an order")],
 }
 
