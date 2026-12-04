@@ -781,6 +781,34 @@ class BooksWriter:
             return r.content
         return None
 
+    def get_estimate(self, estimate_id):
+        """Full estimate (status, number, customer_id, salesperson_name), or {} if unreadable."""
+        try:
+            return self._call("GET", f"/estimates/{estimate_id}").get("estimate", {}) or {}
+        except BooksError:
+            return {}
+
+    def get_contact(self, contact_id):
+        """Customer record with its contact persons, or {} if unreadable."""
+        try:
+            return self._call("GET", f"/contacts/{contact_id}").get("contact", {}) or {}
+        except BooksError:
+            return {}
+
+    def estimate_pdf(self, estimate_id):
+        """PDF bytes of the estimate, or None."""
+        s = books_settings()
+        token = BOOKS_TOKEN.get(s, self.note)
+        if not token:
+            return None
+        r = requests.get(f"{s['base']}/estimates/{estimate_id}", timeout=20,
+                         params={"organization_id": s["org_id"], "accept": "pdf"},
+                         headers={"Authorization": "Zoho-oauthtoken " + token})
+        self.note("books-est-pdf", r.status_code, "ok" if r.ok else r.text[:200])
+        if r.status_code == 200 and r.content[:4] == b"%PDF":
+            return r.content
+        return None
+
     def set_salesorder_field(self, salesorder_id, api_name, value, so=None):
         """Update one custom field on a Sales Order.
         1) PUT /salesorders/{id} with customer_id (required by Books) + custom_fields by api_name

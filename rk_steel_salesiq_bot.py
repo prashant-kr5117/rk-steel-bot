@@ -3034,6 +3034,8 @@ def handler(request: Request):
         return make_response("", 200)
     if request.method == "GET" and path in ("/", "/health"):
         return jsonify({"status": "ok", "service": "rk-steel-salesiq-zobot"}), 200
+    if path.endswith("/zoho/estimate/approved") and request.method == "POST":
+        return estimate_approved_webhook(request)
     if path.endswith("/zoho/salesorder/delivered") and request.method == "POST":
         return delivered_webhook(request)
     if path.endswith("/zoho/salesorder") and request.method == "POST":
@@ -3652,6 +3654,190 @@ def _portal_status_changed(so_id, so, old, new):
 rk_portal.ON_STATUS_CHANGE = _portal_status_changed
 
 
+# ---------------------------------------------------------------- "Estimate approved" notice (SalesIQ WhatsApp)
+# Trigger: Zoho Books workflow rule (Estimates, status -> Approved) calls
+#          POST /zoho/estimate/approved?key=<DISPATCH_WEBHOOK_SECRET>   (Books default payload is fine)
+# Send:    the SalesIQ WhatsApp template (default "estimate_approved_pdf") with the estimate PDF attached,
+#          to the customer (mobile on the Books customer) and the salesperson named on the estimate
+#          (their number from SALES_ROSTER_JSON). Once per estimate.
+# Template text: Estimate %estimate_no% for %customer% has been approved. Please find the PDF attached.
+APPROVED_STATUSES = {"approved", "sent", "accepted"}
+
+
+def approved_settings():
+    return {"template_id": os.getenv("SALESIQ_APPROVED_TEMPLATE_ID", "").strip(),
+            "template_name": os.getenv("SALESIQ_APPROVED_TEMPLATE", "estimate_approved_pdf").strip(),
+            "app_id": os.getenv("SALESIQ_WA_APP_ID", "").strip(),
+            "department_id": os.getenv("SALESIQ_WA_DEPARTMENT_ID", "").strip(),
+            "notify_customer": os.getenv("APPROVED_NOTIFY_CUSTOMER", "true").strip().lower() != "false",
+            "notify_salesperson": os.getenv("APPROVED_NOTIFY_SALESPERSON", "true").strip().lower() != "false"}
+
+
+def approved_configured():
+    s = approved_settings()
+    return callbacks_configured() and bool(s["app_id"] and s["department_id"] and
+                                           (s["template_id"] or s["template_name"]))
+
+
+_TEMPLATE_IDS = {}
+
+
+def salesiq_template_id(token, s, note):
+    """The template's id: SALESIQ_APPROVED_TEMPLATE_ID, else looked up once by name in SalesIQ."""
+    if s["template_id"]:
+        return s["template_id"]
+    if s["template_name"] in _TEMPLATE_IDS:
+        return _TEMPLATE_IDS[s["template_name"]]
+    api = salesiq_settings()
+    headers = {"Authorization": "Zoho-oauthtoken " + token}
+    lookups = [(f"/api/v2/{api['screen']}/visitorchannels/whatsapp/templates", {"index": 0, "limit": 100}),
+               (f"/api/v2/{api['screen']}/proactivetemplates",
+                {"channel": "whatsapp", "app_id": s["app_id"], "department_id": s["department_id"], "limit": 100})]
+    for path, params in lookups:
+        try:
+            r = requests.get(api["base"] + path, params=params, headers=headers, timeout=10)
+            data = (r.json() if r.content else {}).get("data") or {}
+        except Exception as exc:
+            note("siq-template-list", None, type(exc).__name__)
+            continue
+        rows = data.get("templates", []) if isinstance(data, dict) else data
+        for t in rows or []:
+            if str(t.get("name", "") or t.get("title", "")).strip() == s["template_name"] and \
+                    str(t.get("status", "active")).lower() not in ("inactive", "disabled", "deleted", "rejected"):
+                _TEMPLATE_IDS[s["template_name"]] = str(t.get("id") or t.get("template_id"))
+                return _TEMPLATE_IDS[s["template_name"]]
+        note("siq-template-list", r.status_code, f"{path.rsplit('/', 1)[1]}: {len(rows or [])} templates, no match")
+    return ""
+
+
+def proactive_attempts(payload, pdf, filename):
+    """(label, requests kwargs) to try in order. [VERIFY] SalesIQ's docs give the URL, the multipart content type
+    and the field names, but not how nested fields and the file are encoded; the first accepted format wins."""
+    flat = {k: (json.dumps(v) if isinstance(v, (dict, list)) else str(v)) for k, v in payload.items()}
+    files = {"file": (filename, pdf, "application/pdf")} if pdf else None
+    out = [("multipart-fields", {"data": flat, "files": files})]
+    if files:
+        out.append(("multipart-json", {"data": {"data": json.dumps(payload)}, "files": files}))
+    out.append(("json", {"json": payload}))
+    return out
+
+
+def send_salesiq_template(phone, first_name, values, pdf, filename, note):
+    """WhatsApp template through SalesIQ proactive messages. Returns (ok, detail). Never logs the token."""
+    s = approved_settings()
+    token = salesiq_access_token()
+    if not token:
+        return False, "no SalesIQ access token"
+    template_id = salesiq_template_id(token, s, note)
+    if not template_id:
+        return False, (f"template '{s['template_name']}' not found in SalesIQ; set SALESIQ_APPROVED_TEMPLATE_ID")
+    api = salesiq_settings()
+    url = f"{api['base']}/api/v2/{api['screen']}/proactivemessages"
+    headers = {"Authorization": "Zoho-oauthtoken " + token}
+    last = ""
+    for placeholders in ({k: v for k, v in values.items()},
+                         [{"key": k, "value": v} for k, v in values.items()]):
+        payload = {"app_id": s["app_id"], "department_id": s["department_id"], "channel": "whatsapp",
+                   "template_id": template_id, "title": "Estimate approved " + values.get("estimate_no", ""),
+                   "users": {"people": [{"phone_number": phone, "first_name": (first_name or "Customer")[:50]}]},
+                   "placeholders": placeholders}
+        for label, kwargs in proactive_attempts(payload, pdf, filename):
+            try:
+                r = requests.post(url, headers=headers, timeout=20, **kwargs)
+            except Exception as exc:
+                note("siq-proactive", None, type(exc).__name__)
+                return False, type(exc).__name__
+            body = r.text[:200]
+            note("siq-proactive", r.status_code, f"{label} to ***{phone[-4:]}: " + ("ok" if r.ok else body))
+            if 200 <= r.status_code < 300:
+                return True, label
+            last = f"HTTP {r.status_code} {body}"
+            if r.status_code in (401, 403) or re.search(r"\b(1409|1418|19610)\b", body):
+                return False, last                 # token/scope, WhatsApp channel or template problem: stop
+    return False, last
+
+
+def approval_recipients(est, writer):
+    """[(phone_e164, first_name, who)] for the customer and the salesperson, without duplicates."""
+    s, out, seen = approved_settings(), [], set()
+    if s["notify_customer"] and est.get("customer_id"):
+        c = writer.get_contact(est["customer_id"]) or {}
+        persons = c.get("contact_persons") or []
+        primary = next((p for p in persons if p.get("is_primary_contact")), persons[0] if persons else {})
+        for raw in (primary.get("mobile"), c.get("mobile"), primary.get("phone"), c.get("phone")):
+            ph = norm_phone(raw)
+            if ph:
+                out.append((ph, primary.get("first_name") or c.get("contact_name") or "", "customer"))
+                break
+    sp = str(est.get("salesperson_name") or "").strip().lower()
+    if s["notify_salesperson"] and sp:
+        for ph, e in ROSTER.items():
+            if e.get("role") in INTERNAL_SALES_ROLES and str(e.get("salesperson_name", "")).strip().lower() == sp:
+                out.append((ph, e.get("name") or e.get("salesperson_name") or "", "salesperson"))
+    unique = []
+    for ph, name, who in out:
+        if ph not in seen:
+            seen.add(ph)
+            unique.append((ph, name, who))
+    return unique
+
+
+def notify_estimate_approved(est, segment, note):
+    est_id = str(est.get("estimate_id") or "")
+    number = str(est.get("estimate_number") or est_id)
+    key = "rke" + _h(est_id, 24)
+    seen, _ = read_cache(segment, key)
+    if seen:
+        return {"sent": 0, "reason": "approval notice already sent for this estimate"}
+    writer = BooksWriter(note=note)
+    people = approval_recipients(est, writer)
+    if not people:
+        return {"sent": 0, "reason": "no customer mobile or roster salesperson for this estimate"}
+    pdf = writer.estimate_pdf(est_id)
+    values = {"estimate_no": number, "customer": str(est.get("customer_name") or "-")}
+    filename = re.sub(r"[^A-Za-z0-9_.-]", "_", number) + ".pdf"
+    out = {"estimate": number, "sent": 0, "to": [], "errors": [], "pdf": bool(pdf)}
+    for ph, name, who in people:
+        ok, detail = send_salesiq_template(ph, name, values, pdf, filename, note)
+        if ok:
+            out["sent"] += 1
+            out["to"].append(who)
+        else:
+            out["errors"].append(f"{who}: {detail}"[:200])
+    if out["sent"]:
+        write_cache(segment, key, {"at": int(time.time()), "estimate": number, "to": out["to"]}, 48)
+        writer.comment_estimate(est_id, "Approval notice sent on WhatsApp to " + " and ".join(out["to"]) +
+                                ("" if pdf else " (without PDF: could not download it)") + ".")
+    LOG.info("Approval notice for %s: sent=%s to=%s errors=%s", number, out["sent"], out["to"], out["errors"][:2])
+    return out
+
+
+def estimate_approved_webhook(request):
+    """Zoho Books workflow webhook (Estimate approved) -> WhatsApp template to the customer and salesperson."""
+    secret = wa_settings()["secret"]
+    given = request.args.get("key", "") or request.headers.get("X-RK-Key", "")
+    if not secret or not given or not secrets.compare_digest(given, secret):
+        return jsonify({"error": "not found"}), 404
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    if isinstance(data.get("estimate"), dict):
+        data = data["estimate"]
+    est_id = str(data.get("estimate_id") or request.form.get("estimate_id") or request.args.get("estimate_id") or "").strip()
+    if not est_id:
+        return jsonify({"sent": 0, "reason": "estimate_id missing"}), 400
+    if not approved_configured():
+        return jsonify({"sent": 0, "reason": "SalesIQ token, SALESIQ_WA_APP_ID or SALESIQ_WA_DEPARTMENT_ID not set"}), 503
+    note = lambda st, code, detail="": _cb_note(st, code, 0, detail)
+    est = BooksWriter(note=note).get_estimate(est_id) if books_configured() else {}
+    if not est:
+        return jsonify({"sent": 0, "reason": "could not read the estimate from Zoho Books"}), 502
+    status = str(est.get("status", "")).lower()
+    if status not in APPROVED_STATUSES:
+        return jsonify({"sent": 0, "reason": f"estimate status is '{status or 'blank'}', not approved"}), 200
+    result = notify_estimate_approved(dict(est, estimate_id=est_id), _segment_for(request), note)
+    return jsonify(result), (200 if result.get("sent") or result.get("reason") else 502)
+
+
 def crm_dispatch(so, number, link, note):
     """1) Deal (from the Books order's CRM link, else '<customer> - <reference>') -> Ready for Dispatch + order fields.
     2) RK Dispatch contact fields -> CRM workflow sends the WhatsApp template. A missing Deal never blocks step 2."""
@@ -3704,6 +3890,8 @@ def startup_report():
             "dispatch_mode": dispatch_mode(),
             "delivered_numbers": len(delivered_settings()["recipients"]),
             "delivered_template": delivered_settings()["template"],
+            "approved_notice_configured": approved_configured(),
+            "approved_template": approved_settings()["template_id"] or approved_settings()["template_name"],
             "roster_size": len(ROSTER),
             "role_switch_numbers": len(ROLE_SWITCH_NUMBERS),
             "roster_roles": {r: sum(1 for p in ROSTER if sender_role(p) == r) for r in ("salesperson", "admin", "dispatch", "staff")},
