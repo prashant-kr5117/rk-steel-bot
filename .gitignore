@@ -1,0 +1,65 @@
+# --- Third-party packages bundled for Catalyst (reinstall with: pip install -r requirements.txt -t .) ---
+bin/
+blinker/
+blinker-*.dist-info/
+certifi/
+certifi-*.dist-info/
+cffi/
+cffi-*.dist-info/
+_cffi_backend*.so
+charset_normalizer/
+charset_normalizer-*.dist-info/
+click/
+click-*.dist-info/
+cryptography/
+cryptography-*.dist-info/
+flask/
+flask-*.dist-info/
+idna/
+idna-*.dist-info/
+itsdangerous/
+itsdangerous-*.dist-info/
+jinja2/
+jinja2-*.dist-info/
+markupsafe/
+markupsafe-*.dist-info/
+pycparser/
+pycparser-*.dist-info/
+requests/
+requests-*.dist-info/
+typing_extensions.py
+typing_extensions-*.dist-info/
+urllib3/
+urllib3-*.dist-info/
+waitress/
+waitress-*.dist-info/
+websocket/
+websocket_client-*.dist-info/
+werkzeug/
+werkzeug-*.dist-info/
+zcatalyst_sdk/
+zcatalyst_sdk-*.dist-info/
+
+# --- Python ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# --- Secrets: never commit ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Business data exports (item lists, price lists) stay local ---
+*.csv
+*.xlsx
+*.xls
+
+# --- Editor / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

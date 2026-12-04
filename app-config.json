@@ -1,0 +1,6 @@
+{
+  "command": "python3 app.py",
+  "build_path": "./",
+  "stack": "python_3_13",
+  "env_variables": {}
+}
