@@ -812,19 +812,38 @@ class BooksWriter:
         useful = [e for e in errors if "invalid url" not in e.user_message.lower()]
         raise (useful or errors)[0]
 
-    def dropdown_options(self, entity, api_name):
-        """Active options of a dropdown custom field, in Books' order, read from the organisation's field settings
-        (Settings > <entity> > Field Customization). [] when the field or its options can't be read, so callers
-        fall back to their configured list. [VERIFY] Books' exact response shape: any dict carrying the field's
-        api_name (or placeholder) and an option list under values / options / dropdown_options is accepted."""
-        for path in ("/settings/fields", "/settings/customfields"):
+    def dropdown_options(self, entity, api_name, record_id=None):
+        """Active options of a dropdown custom field, in Books' order. [] when they can't be read, so callers fall
+        back to their configured list. Sources, in order:
+          1) the entity's edit page (GET /<entity>s/editpage[?<entity>_id=]) - the form Books itself draws, with each
+             custom field's options; needs only the entity's own scope (e.g. salesorders.READ)
+          2) the record itself (GET /<entity>s/<id>)
+          3) the organisation's field settings (/settings/fields, /settings/customfields) - needs the settings scope
+        Why each source failed is kept in self.option_attempts (status and Books' message only, no data).
+        [VERIFY] Books' exact response shapes: any dict carrying the field's api_name (or placeholder) and an option
+        list under values / options / dropdown_options / picklist_values is accepted."""
+        self.option_attempts = []
+        plural = entity + "s"
+        tries = [(f"/{plural}/editpage", {})]
+        if record_id:
+            tries += [(f"/{plural}/editpage", {entity + "_id": record_id}), (f"/{plural}/{record_id}", {})]
+        tries += [("/settings/fields", {"entity": entity}), ("/settings/customfields", {"entity": entity})]
+        for path, params in tries:
+            label = path + ("?" + "&".join(f"{k}={v}" for k, v in params.items()) if params else "")
             try:
-                data = self._call("GET", path, {"entity": entity})
-            except BooksError:
+                data = self._call("GET", path, params)
+            except BooksError as exc:
+                self.option_attempts.append(f"{label}: refused - {exc.user_message[:120]}")
                 continue
             field = _find_field(data, api_name)
-            if field is not None:
-                return _field_options(field)
+            if field is None:
+                self.option_attempts.append(f"{label}: no field {api_name} in the reply")
+                continue
+            options = _field_options(field)
+            if options:
+                self.option_attempts.append(f"{label}: ok, {len(options)} options")
+                return options
+            self.option_attempts.append(f"{label}: field found but no options; keys {sorted(field)[:15]}")
         return []
 
     def comment_estimate(self, estimate_id, text):

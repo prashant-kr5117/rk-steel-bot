@@ -67,6 +67,30 @@ with app.test_request_context():
     assert st == ["Pending", "Packed", "Delivered"] and src == "DISPATCH_STATUSES setting", (st, src)
     print("OK falls back to DISPATCH_STATUSES when Books field settings can't be read")
 
+# Token without the settings scope: settings refused, options come from the Sales Order edit page instead.
+EDIT = {"code": 0, "custom_fields": [{"api_name": "cf_dispatch_status", "label": "Dispatch Status", "data_type": "dropdown",
+                                      "values": [{"name": "Booked", "order": 1}, {"name": "Delivered", "order": 2}]}]}
+def fake2(self, method, path, params=None, body=None):
+    if path.startswith("/settings/"):
+        raise c.BooksError("Zoho Books refused the request: You are not authorized to perform this operation", "x")
+    if path == "/salesorders/editpage":
+        return EDIT
+    return {"salesorder": SO}
+c.BooksWriter._call = fake2
+with app.test_request_context():
+    st, src = p.dispatch_statuses(refresh=True, so_id="9")
+    assert st == ["Booked", "Delivered"] and src == "books", (st, src)
+    assert any("editpage: ok, 2 options" in a for a in p._STATUS_CACHE["attempts"]), p._STATUS_CACHE["attempts"]
+    print("OK options read from the Sales Order edit page when settings are refused")
+    EDIT["custom_fields"][0]["values"] = []
+    st, src = p.dispatch_statuses(refresh=True, so_id="9")
+    tried = p._STATUS_CACHE["attempts"]
+    assert src != "books" and any("refused - Zoho Books refused" in a for a in tried), tried
+    assert any("salesorder_id=9" in a for a in tried), tried
+    print("OK every failed source is recorded:")
+    for a in tried:
+        print("   ", a)
+
 assert c._field_options({"options": ["A", "B", "a"]}) == ["A", "B"]
 assert c._field_options({"values": [{"value": "Z", "is_active": True}]}) == ["Z"]
 print("ALL OK")

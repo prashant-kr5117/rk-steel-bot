@@ -49,28 +49,32 @@ def portal_settings():
             "base": os.getenv("PUBLIC_BASE_URL", "").rstrip("/")}
 
 
-_STATUS_CACHE = {"at": 0.0, "list": [], "source": ""}
+_STATUS_CACHE = {"at": 0.0, "list": [], "source": "", "attempts": []}
 STATUS_CACHE_SECONDS = 600
 
 
-def dispatch_statuses(refresh=False):
-    """(statuses, source). The Books dropdown's options when readable, else DISPATCH_STATUSES."""
+def dispatch_statuses(refresh=False, so_id=None):
+    """(statuses, source). The Books dropdown's options when readable, else DISPATCH_STATUSES.
+    so_id (an order being viewed) lets Books' edit page for that order be used as a source too."""
     now = time.time()
     c = _STATUS_CACHE
     if not refresh and c["list"] and now - c["at"] < (STATUS_CACHE_SECONDS if c["source"] == "books" else 60):
         return list(c["list"]), c["source"]
     s = portal_settings()
-    opts = []
+    opts, attempts = [], []
     if books_configured():
+        w = BooksWriter(note=_note)
         try:
-            opts = BooksWriter(note=_note).dropdown_options("salesorder", s["field"])
+            opts = w.dropdown_options("salesorder", s["field"], record_id=so_id)
         except Exception:                       # never break the page over this
             LOG.exception("Reading the dispatch status options from Books failed")
+        attempts = list(getattr(w, "option_attempts", []))
     if opts:
-        c.update(at=now, list=opts, source="books")
+        c.update(at=now, list=opts, source="books", attempts=attempts)
     else:
-        c.update(at=now, list=list(s["statuses"]), source="DISPATCH_STATUSES setting")
-        LOG.warning("Dispatch status options not readable from Books field %s; using DISPATCH_STATUSES", s["field"])
+        c.update(at=now, list=list(s["statuses"]), source="DISPATCH_STATUSES setting", attempts=attempts)
+        LOG.warning("Dispatch status options not readable from Books field %s; using DISPATCH_STATUSES. Tried: %s",
+                    s["field"], " | ".join(attempts))
     return list(c["list"]), c["source"]
 
 
@@ -292,7 +296,7 @@ def detail_page(token, claims, so_id, msg="", err=""):
         return _page("Sales Order", claims, f"<div class=err>{_e(exc.user_message)}</div>", 502)
     if not so or not _mine(claims, so):
         return _page("Sales Order", claims, "<div class=err>Sales order not found.</div>", 404)
-    statuses, _ = dispatch_statuses()
+    statuses, _ = dispatch_statuses(so_id=so_id)
     ds = custom_field_value(so, s["field"]) or blank_label(statuses)
     rows = "".join(
         f"<tr><td>{_e(li.get('name') or li.get('description'))}"
@@ -336,7 +340,7 @@ def update_status(token, claims, so_id, form):
     new = (form.get("status") or "").strip()
     statuses, _ = dispatch_statuses()
     if new not in statuses:
-        statuses, _ = dispatch_statuses(refresh=True)       # an option may have just been added in Books
+        statuses, _ = dispatch_statuses(refresh=True, so_id=so_id)   # an option may have just been added in Books
     if new not in statuses:
         return detail_page(token, claims, so_id, err=f"“{new}” is not an option of the Dispatch Status field in "
                                                      "Zoho Books any more. Pick one of the listed statuses.")

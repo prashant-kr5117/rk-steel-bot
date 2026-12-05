@@ -3055,9 +3055,10 @@ def handler(request: Request):
     if request.method == "GET" and path.endswith("/debug/dispatch-statuses"):
         if not debug_allowed(request):
             return jsonify({"error": "not found"}), 404
-        statuses, source = rk_portal.dispatch_statuses(refresh=True)
+        statuses, source = rk_portal.dispatch_statuses(refresh=True, so_id=request.args.get("so") or None)
         delivered = delivered_settings()["status"]
         return jsonify({"field": rk_portal.portal_settings()["field"], "statuses": statuses, "source": source,
+                        "tried": rk_portal._STATUS_CACHE.get("attempts", []),
                         "delivered_status": delivered,
                         "delivered_in_options": any(is_delivered(st) for st in statuses)}), 200
     if request.method == "GET" and path.endswith("/debug/recent"):
