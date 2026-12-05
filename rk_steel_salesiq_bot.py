@@ -3052,6 +3052,14 @@ def handler(request: Request):
             return jsonify({"error": "not found"}), 404
         return jsonify({"item_index": rk_items.INDEX.status(), "learned_aliases": len(ITEM_ALIASES),
                         "unmatched": list(rk_items.UNMATCHED)}), 200
+    if request.method == "GET" and path.endswith("/debug/dispatch-statuses"):
+        if not debug_allowed(request):
+            return jsonify({"error": "not found"}), 404
+        statuses, source = rk_portal.dispatch_statuses(refresh=True)
+        delivered = delivered_settings()["status"]
+        return jsonify({"field": rk_portal.portal_settings()["field"], "statuses": statuses, "source": source,
+                        "delivered_status": delivered,
+                        "delivered_in_options": any(is_delivered(st) for st in statuses)}), 200
     if request.method == "GET" and path.endswith("/debug/recent"):
         if not debug_allowed(request):
             return jsonify({"error": "not found"}), 404

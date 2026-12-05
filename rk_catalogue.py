@@ -812,6 +812,21 @@ class BooksWriter:
         useful = [e for e in errors if "invalid url" not in e.user_message.lower()]
         raise (useful or errors)[0]
 
+    def dropdown_options(self, entity, api_name):
+        """Active options of a dropdown custom field, in Books' order, read from the organisation's field settings
+        (Settings > <entity> > Field Customization). [] when the field or its options can't be read, so callers
+        fall back to their configured list. [VERIFY] Books' exact response shape: any dict carrying the field's
+        api_name (or placeholder) and an option list under values / options / dropdown_options is accepted."""
+        for path in ("/settings/fields", "/settings/customfields"):
+            try:
+                data = self._call("GET", path, {"entity": entity})
+            except BooksError:
+                continue
+            field = _find_field(data, api_name)
+            if field is not None:
+                return _field_options(field)
+        return []
+
     def comment_estimate(self, estimate_id, text):
         """Internal comment on the estimate (seen by staff in Books, not printed). Never fatal."""
         try:
@@ -842,6 +857,47 @@ class BooksWriter:
 
     def create_item(self, fields):
         return self._call("POST", "/items", body=dict(fields, item_type=fields.get("item_type", "sales"))).get("item", {}) or {}
+
+
+def _find_field(data, api_name):
+    """The first dict anywhere in a Books settings response whose api_name/placeholder is api_name, else None."""
+    stack = [data]
+    while stack:
+        node = stack.pop(0)
+        if isinstance(node, dict):
+            if api_name and api_name in (node.get("api_name"), node.get("placeholder")):
+                return node
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return None
+
+
+def _field_options(field):
+    """Dropdown options of a Books field dict -> [name, ...], inactive ones left out, in Books' order."""
+    raw = None
+    for key in ("values", "options", "dropdown_options", "picklist_values"):
+        if isinstance(field.get(key), list):
+            raw = field[key]
+            break
+    out, seen = [], set()
+    rows = []
+    for i, o in enumerate(raw or []):
+        if isinstance(o, dict):
+            if o.get("is_active") is False or str(o.get("status", "")).lower() in ("inactive", "disabled", "deleted"):
+                continue
+            name = o.get("name") or o.get("value") or o.get("label") or o.get("display_value")
+            order = o.get("order")
+        else:
+            name, order = o, None
+        name = str(name or "").strip()
+        if name:
+            rows.append((order if isinstance(order, (int, float)) else i, i, name))
+    for _, _, name in sorted(rows):
+        if name.lower() not in seen:
+            seen.add(name.lower())
+            out.append(name)
+    return out
 
 
 def custom_field_value(record, api_name):

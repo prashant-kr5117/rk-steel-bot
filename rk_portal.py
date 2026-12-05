@@ -10,8 +10,9 @@ Links are signed with PORTAL_SECRET (HMAC) and expire (PORTAL_LINK_HOURS, defaul
 on the server, so links keep working across restarts and instances.
 
 Dispatch status lives in a Sales Order custom dropdown field (DISPATCH_STATUS_FIELD, default
-cf_dispatch_status) with the values in DISPATCH_STATUSES. Create that field once in Zoho Books:
-Settings > Sales Orders > Field Customization > New Field (Dropdown) [VERIFY the api name it gets].
+cf_dispatch_status). The status buttons are that field's options, read live from Zoho Books (cached 10 min), so
+adding or renaming an option in Books (Settings > Sales Orders > Field Customization) shows up here by itself.
+DISPATCH_STATUSES is only the fallback when Books' field settings can't be read.
 """
 import base64
 import hashlib
@@ -46,6 +47,36 @@ def portal_settings():
             "field": os.getenv("DISPATCH_STATUS_FIELD", "cf_dispatch_status").strip(),
             "statuses": statuses,
             "base": os.getenv("PUBLIC_BASE_URL", "").rstrip("/")}
+
+
+_STATUS_CACHE = {"at": 0.0, "list": [], "source": ""}
+STATUS_CACHE_SECONDS = 600
+
+
+def dispatch_statuses(refresh=False):
+    """(statuses, source). The Books dropdown's options when readable, else DISPATCH_STATUSES."""
+    now = time.time()
+    c = _STATUS_CACHE
+    if not refresh and c["list"] and now - c["at"] < (STATUS_CACHE_SECONDS if c["source"] == "books" else 60):
+        return list(c["list"]), c["source"]
+    s = portal_settings()
+    opts = []
+    if books_configured():
+        try:
+            opts = BooksWriter(note=_note).dropdown_options("salesorder", s["field"])
+        except Exception:                       # never break the page over this
+            LOG.exception("Reading the dispatch status options from Books failed")
+    if opts:
+        c.update(at=now, list=opts, source="books")
+    else:
+        c.update(at=now, list=list(s["statuses"]), source="DISPATCH_STATUSES setting")
+        LOG.warning("Dispatch status options not readable from Books field %s; using DISPATCH_STATUSES", s["field"])
+    return list(c["list"]), c["source"]
+
+
+def blank_label(statuses):
+    """How an order with no dispatch status yet is shown."""
+    return next((st for st in statuses if st.lower() == "pending"), "Not set")
 
 
 def portal_configured():
@@ -140,6 +171,9 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 6px;b
 th{color:var(--mute);font-weight:600;font-size:12px}td.r,th.r{text-align:right}
 select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);font-size:15px;background:#fff}
 .note{color:var(--mute);font-size:13px}.ok{background:#d1fadf;color:#05603a;padding:10px 12px;border-radius:10px;margin-bottom:10px;font-weight:600}
+.sgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.sbtn{padding:13px 10px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--brand);font-weight:600;font-size:15px;cursor:pointer}
+.sbtn.on{border-color:transparent;cursor:default}.sbtn:disabled:not(.on){opacity:.5}
 .err{background:#fee4e2;color:#b42318;padding:10px 12px;border-radius:10px;margin-bottom:10px}
 .pager{display:flex;justify-content:space-between;margin-top:6px}h2{font-size:15px;margin:2px 0 10px}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14px}.kv span:nth-child(odd){color:var(--mute)}"""
@@ -206,16 +240,18 @@ def list_page(token, claims, args):
             orders, more = w.list_salesorders(q, page, 50)
     except BooksError as exc:
         return _page("Sales Orders", claims, f"<div class=err>{_e(exc.user_message)}</div>", 502)
+    statuses, _ = dispatch_statuses()
+    blank = blank_label(statuses)
     if want:
-        kept = [o for o in orders if (custom_field_value(o, s["field"]) or "Pending").lower() == want.lower()]
+        kept = [o for o in orders if (custom_field_value(o, s["field"]) or blank).lower() == want.lower()]
         hidden_status, orders = len(orders) - len(kept), kept
     base = f"/p/{token}"
     chips = [f"<a class='chip{' on' if not want else ''}' href='{base}?q={urllib.parse.quote(q)}'>All</a>"]
-    for st in s["statuses"]:
+    for st in statuses:
         chips.append(f"<a class='chip{' on' if want == st else ''}' href='{base}?q={urllib.parse.quote(q)}&st={urllib.parse.quote(st)}'>{_e(st)}</a>")
     cards = []
     for o in orders:
-        ds = custom_field_value(o, s["field"]) or "Pending"
+        ds = custom_field_value(o, s["field"]) or blank
         try:
             amt = inr(float(o.get("total") or 0))
         except (TypeError, ValueError):
@@ -256,7 +292,8 @@ def detail_page(token, claims, so_id, msg="", err=""):
         return _page("Sales Order", claims, f"<div class=err>{_e(exc.user_message)}</div>", 502)
     if not so or not _mine(claims, so):
         return _page("Sales Order", claims, "<div class=err>Sales order not found.</div>", 404)
-    ds = custom_field_value(so, s["field"]) or "Pending"
+    statuses, _ = dispatch_statuses()
+    ds = custom_field_value(so, s["field"]) or blank_label(statuses)
     rows = "".join(
         f"<tr><td>{_e(li.get('name') or li.get('description'))}"
         + (f"<div class=note>{_e(li.get('description'))}</div>" if li.get('description') and li.get('name') else "")
@@ -266,9 +303,13 @@ def detail_page(token, claims, so_id, msg="", err=""):
     base = f"/p/{token}"
     edit = ""
     if _can_edit(claims):
-        opts = "".join(f"<option{' selected' if st.lower() == ds.lower() else ''}>{_e(st)}</option>" for st in s["statuses"])
-        edit = (f"<div class=card><h2>Dispatch status</h2><form method=post action='{base}/so/{_e(so_id)}/status'>"
-                f"<select name=status>{opts}</select><button class='btn block'>Update status</button></form></div>")
+        # One button per Books option: tapping it saves that status straight away. The current one is shown, not tappable.
+        buttons = "".join(
+            f"<button class='sbtn on t-{_slug(st)}' type=button disabled>✓ {_e(st)}</button>" if st.lower() == ds.lower()
+            else f"<button class=sbtn name=status value='{_e(st)}'>{_e(st)}</button>" for st in statuses)
+        edit = (f"<div class=card><h2>Dispatch status</h2><p class=note>Tap a status to update it in Zoho Books.</p>"
+                f"<form method=post action='{base}/so/{_e(so_id)}/status' class=sgrid "
+                f"onsubmit=\"setTimeout(()=>this.querySelectorAll('button').forEach(b=>b.disabled=true),0)\">{buttons}</form></div>")
     body = ((f"<div class=ok>{_e(msg)}</div>" if msg else "") + (f"<div class=err>{_e(err)}</div>" if err else "") +
             f"<a class='btn ghost' href='{base}'>← All orders</a><div style='height:10px'></div>"
             f"<div class=card><div class=row><div><div class=no>{_e(so.get('salesorder_number'))}</div>"
@@ -293,12 +334,16 @@ def update_status(token, claims, so_id, form):
     if not _can_edit(claims):
         return _page("Sales Order", claims, "<div class=err>You can view this order but not change it.</div>", 403)
     new = (form.get("status") or "").strip()
-    if new not in s["statuses"]:
-        return detail_page(token, claims, so_id, err="Pick one of the listed statuses.")
+    statuses, _ = dispatch_statuses()
+    if new not in statuses:
+        statuses, _ = dispatch_statuses(refresh=True)       # an option may have just been added in Books
+    if new not in statuses:
+        return detail_page(token, claims, so_id, err=f"“{new}” is not an option of the Dispatch Status field in "
+                                                     "Zoho Books any more. Pick one of the listed statuses.")
     w = BooksWriter(note=_note)
     try:
         so = w.salesorder(so_id)
-        old = custom_field_value(so, s["field"]) or "Pending"
+        old = custom_field_value(so, s["field"]) or blank_label(statuses)
         w.set_salesorder_field(so_id, s["field"], new, so=so)
     except BooksError as exc:
         LOG.error("Dispatch status update failed: %s", exc.detail[:200])
