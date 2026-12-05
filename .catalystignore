@@ -7,3 +7,4 @@ tests/**
 README.md
 .env.example
 .venv/**
+.claude/**
