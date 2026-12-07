@@ -647,9 +647,24 @@ class BooksWriter:
 
     # -- customer -------------------------------------------------------------------------------
     def find_or_create_customer(self, name, phone="", contact_name="", email="", gstin="", mobile=""):
-        """Exactly one match -> its id. None -> create. Several -> stop (no duplicates, no guessing).
+        """Exactly one match -> its id. None -> create. Several -> the one with this GST no., phone or email;
+        if that does not decide it, a NEW customer "Name (phone)" (real customers can share a name, so the
+        order is never put on a guessed one). Any other reason the name cannot be used (inactive, a vendor,
+        unclear) -> also "Name (phone)", so the quote is still created; the team can merge it later.
         name = firm (company) name, or the person's name when there is no firm.
         mobile = the requester's WhatsApp number, stored so order status can be shared with that number."""
+        phone_d = re.sub(r"\D", "", phone or "")[-10:]
+        try:
+            return self._find_or_create(name, phone, contact_name, email, gstin, mobile)
+        except BooksError as exc:
+            if exc.detail or not phone_d:          # a Books/API failure (detail = Books' answer), or no phone
+                raise
+            LOG.warning("Customer '%s' not usable (%s); using '%s (%s)'", name, exc.user_message[:120], name, phone_d)
+            gstin_n = (gstin or "").strip().upper()
+            return self._customer_with_phone(name, phone_d, lambda display: self._create_contact(
+                display, name, phone, contact_name, email, gstin_n, mobile, phone_d))
+
+    def _find_or_create(self, name, phone="", contact_name="", email="", gstin="", mobile=""):
         name_n, phone_d = name.strip().lower(), re.sub(r"\D", "", phone or "")[-10:]
         email_n, gstin_n = (email or "").strip().lower(), (gstin or "").strip().upper()
         data = self._call("GET", "/contacts", {"contact_type": "customer", "search_text": name.strip()[:60]})
@@ -666,22 +681,44 @@ class BooksWriter:
         gst_hits = [c for c in hits if gstin_n and str(c.get("gst_no", "")).strip().upper() == gstin_n]
         if len(gst_hits) == 1:                      # GSTIN identifies the firm exactly
             return str(gst_hits[0]["contact_id"]), False
-        if len(hits) > 1:
-            # Several matches (e.g. two contacts named "Prashant"): the one with this phone, else this email,
-            # else this exact name - only when exactly one contact is left.
-            def _phone(c):
-                return re.sub(r"\D", "", str(c.get("phone", "")) + " " + str(c.get("mobile", "")))
-            for narrow in ([c for c in hits if phone_d and phone_d in _phone(c)],
-                           [c for c in hits if email_n and str(c.get("email", "")).strip().lower() == email_n],
-                           [c for c in hits if str(c.get("contact_name", "")).strip() == name.strip()]):
-                if len(narrow) == 1:
-                    return str(narrow[0]["contact_id"]), False
         if len(hits) == 1:
             return str(hits[0]["contact_id"]), False
+        new = lambda display: self._create_contact(display, name, phone, contact_name, email, gstin_n, mobile, phone_d)
         if len(hits) > 1:
-            raise BooksError(f"{len(hits)} customers in Zoho match '{name}'. Please check the customer in Zoho "
+            one = self._pick_one(hits, phone_d, email_n)
+            if one:
+                return str(one[0]["contact_id"]), False
+            return self._customer_with_phone(name, phone_d, new)
+        try:
+            return new(name.strip()[:100]), True
+        except BooksError as exc:
+            if '"code":3062' not in exc.detail.replace(" ", ""):
+                raise
+            # The name is taken by a contact the search above does not return (inactive, a vendor, or several).
+            found = self._existing_contact(name, phone_d, email_n)
+            if found:
+                return found, False
+            return self._customer_with_phone(name, phone_d, new)
+
+    def _customer_with_phone(self, name, phone_d, new):
+        """Several customers have this name and none has this phone/email: use or create "Name (phone)"."""
+        if not phone_d:
+            raise BooksError(f"Several customers in Zoho are named '{name}'. Please check the customer in Zoho "
                              "(or add the GST number/phone) - nothing was created, to avoid duplicates.")
-        body = {"contact_name": name.strip()[:100], "company_name": name.strip()[:100], "contact_type": "customer"}
+        display = f"{name.strip()[:85]} ({phone_d})"
+        try:
+            return new(display), True
+        except BooksError as exc:
+            if '"code":3062' not in exc.detail.replace(" ", ""):
+                raise
+            found = self._existing_contact(display, phone_d, "")       # made for an earlier order
+            if not found:
+                raise BooksError(f"Several customers in Zoho are named '{display}'. Please check the customer "
+                                 "in Zoho - nothing was created.")
+            return found, False
+
+    def _create_contact(self, display, name, phone, contact_name, email, gstin_n, mobile, phone_d):
+        body = {"contact_name": display, "company_name": name.strip()[:100], "contact_type": "customer"}
         person = {"is_primary_contact": True}
         parts = (contact_name or name).strip().split()
         person["first_name"] = " ".join(parts[:-1])[:50] if len(parts) > 1 else (parts[0] if parts else name)[:50]
@@ -699,21 +736,32 @@ class BooksWriter:
         if gstin_n:
             body["gst_treatment"] = "business_gst"          # [VERIFY] Books India GST fields
             body["gst_no"] = gstin_n
-        try:
-            created = self._call("POST", "/contacts", body=body)
-        except BooksError as exc:
-            if '"code":3062' not in exc.detail.replace(" ", ""):
-                raise
-            # The name is taken by a contact the search above does not return (inactive, or a vendor).
-            return self._existing_contact(name), False
-        return str(created["contact"]["contact_id"]), True
+        created = self._call("POST", "/contacts", body=body)
+        return str(created["contact"]["contact_id"])
 
-    def _existing_contact(self, name):
-        """The contact Books says already has this name: use it when it is an active customer, else stop
-        with a message the team can act on (never reactivate or convert a contact automatically)."""
+    @staticmethod
+    def _pick_one(hits, phone_d="", email_n=""):
+        """From several contacts with the same name: the one with this phone, else this email. Never by the
+        name alone (real customers can share a name). [] when it is still not clear."""
+        def _phone(c):
+            return re.sub(r"\D", "", str(c.get("phone", "")) + " " + str(c.get("mobile", "")))
+        for narrow in ([c for c in hits if phone_d and phone_d in _phone(c)],
+                       [c for c in hits if email_n and str(c.get("email", "")).strip().lower() == email_n]):
+            if len(narrow) == 1:
+                return narrow
+        return []
+
+    def _existing_contact(self, name, phone_d="", email_n=""):
+        """The contact Books says already has this name: its id when it is an active customer; "" when several
+        have the name and phone/email do not pick one; otherwise stop with a message the team can act on
+        (never reactivate or convert a contact automatically)."""
         name_n = name.strip().lower()
         data = self._call("GET", "/contacts", {"contact_name": name.strip()[:100], "filter_by": "Status.All"})
         same = [c for c in data.get("contacts", []) or [] if str(c.get("contact_name", "")).strip().lower() == name_n]
+        if len(same) > 1:
+            same = self._pick_one(same, phone_d, email_n)
+            if not same:
+                return ""
         if len(same) != 1:
             raise BooksError(f"A contact named '{name}' already exists in Zoho Books but could not be matched. "
                              "Please check it in Zoho - nothing was created.")
