@@ -3307,6 +3307,13 @@ def apply_form(state, form):
         state.setdefault("form_saves", []).append({"at": int(time.time()), "lines": len(new_lines), "priced": len(prices)})
     return problems
 
+def unmapped_items_text(state, missing):
+    """The 'Item Unmapped' quote field: one row per item that is not in the item list ('' when none)."""
+    if not missing:
+        return ""
+    return "\n".join(important_note_text(state, missing).split("\n")[1:-1])
+
+
 def important_note_text(state, missing):
     """IMPORTANT NOTE listing the customer's items that are not in the Books item list."""
     lines = state.get("lines") or []
@@ -3355,6 +3362,11 @@ def create_zoho_estimate(state, draft, note, allow_pending=False):
         extra["salesperson_name"] = sp
     if state.get("payment_mode") and pay["estimate_field"]:
         extra["custom_fields"] = [{"api_name": pay["estimate_field"], "value": state["payment_mode"]}]
+    unmapped_field = os.getenv("UNMAPPED_ITEMS_FIELD", "cf_item_unmapped").strip()
+    if allow_pending and unmapped_field:
+        # Quote field "Item Unmapped": the customer's items that are not in the item list (empty clears it).
+        extra.setdefault("custom_fields", []).append(
+            {"api_name": unmapped_field, "value": unmapped_items_text(state, missing)})
     try:
         customer_id = previous.get("customer_id") if previous.get("customer_name") == state["customer_name"] else ""
         new_customer = False
@@ -3367,16 +3379,24 @@ def create_zoho_estimate(state, draft, note, allow_pending=False):
         items = books_line_items(draft["priced"], state["lines"], line_label, pending if allow_pending else None,
                                  identified=draft.get("identified"))
         notes = customer_facing_notes(state.get("commercial_notes") or "")
-        try:
-            est = writer.save_estimate(customer_id, ref, items, notes, previous.get("estimate_id", ""), extra)
-        except BooksError as first:
-            if not extra:
-                raise
-            # A custom field or salesperson Books doesn't know (not set up yet): keep the estimate, drop the extras.
-            LOG.error("Estimate extras refused (%s); saving without %s", first.detail[:160], sorted(extra))
-            est = writer.save_estimate(customer_id, ref, items, notes, previous.get("estimate_id", ""), {})
-            state.setdefault("zoho_log", []).append({"at": int(time.time()), "extras_dropped": sorted(extra),
-                                                     "why": first.user_message[:160]})
+        # A custom field, dropdown value or salesperson Books doesn't accept must not lose the estimate:
+        # try with everything, then with only the Item Unmapped field, then with no extras.
+        tries = [extra]
+        keep = [f for f in extra.get("custom_fields", []) if f["api_name"] == unmapped_field]
+        if keep and extra != {"custom_fields": keep}:
+            tries.append({"custom_fields": keep})
+        if extra:
+            tries.append({})
+        for i, ext in enumerate(tries):
+            try:
+                est = writer.save_estimate(customer_id, ref, items, notes, previous.get("estimate_id", ""), ext)
+                break
+            except BooksError as exc:
+                if i == len(tries) - 1:
+                    raise
+                LOG.error("Estimate extras refused (%s); trying without some of %s", exc.detail[:160], sorted(ext))
+                state.setdefault("zoho_log", []).append({"at": int(time.time()), "extras_dropped": sorted(ext),
+                                                         "why": exc.user_message[:160]})
     except BooksError as exc:
         LOG.error("Zoho estimate not created: %s", exc.detail[:200])
         return False, exc.user_message

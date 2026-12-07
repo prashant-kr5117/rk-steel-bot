@@ -62,6 +62,7 @@ Key switches:
 - `ZOHO_BOOKS_SUBMITTER_*`: token of the staff user who submits estimates for approval. Without it, estimates stay as drafts.
 - `ZOHO_CRM_ENABLED`: turn on the CRM features, including call-back tasks. The CRM token needs the Tasks scope.
 - `DELIVERED_WHATSAPP_NUMBERS` / `CRM_DELIVERED_CONTACT_IDS`: who receives the "order delivered" notice.
+- `UNMAPPED_ITEMS_FIELD` (default `cf_item_unmapped`): the multi-line Quote field "Item Unmapped" (not on the PDF). On customer orders the bot lists there the items that are not in the item list. Set it empty to turn this off.
 - `SALESIQ_WA_APP_ID` / `SALESIQ_WA_DEPARTMENT_ID`: turn on the "estimate approved" WhatsApp notice. It sends the SalesIQ template `estimate_approved_pdf` (change it with `SALESIQ_APPROVED_TEMPLATE`, or give `SALESIQ_APPROVED_TEMPLATE_ID`) with the estimate PDF to the customer and the salesperson on the estimate. The SalesIQ token needs the `SalesIQ.outbound.CREATE` scope. A Books workflow rule (Estimates, status Approved) must call `/zoho/estimate/approved?key=<DISPATCH_WEBHOOK_SECRET>`.
 
 ## Deploy

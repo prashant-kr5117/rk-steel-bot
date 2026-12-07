@@ -12,11 +12,15 @@ state={"role":"customer","customer_name":"Test Traders","customer_phone":"999999
 state["lines"][2].update(zoho_item_id="4284605000000999999", zoho_item_name="GI ELBOW 25MM", zoho_rate=0); state["lines"][0].update(zoho_item_id="4284605000000888888", zoho_item_name="MS REDUCER 150X100MM", zoho_rate=0)
 d=c.build_draft(state,b.line_label,b._norm_unit,b.ALLOWED_UNITS,cat)
 print(b.customer_confirm_text(state,d).split("\n\nName")[0])
-saved={}; comments=[]
+saved={}; comments=[]; REFUSE_PAYMENT=False
 class W:
     def __init__(s,note=None): pass
     def find_or_create_customer(s,*a,**k): return "C1", False
-    def save_estimate(s,cid,ref,items,notes,eid,extra): saved["items"]=items; saved["notes"]=notes; return {"estimate_id":"E1","estimate_number":"EST-00099","created":True,"status":"draft"}
+    def save_estimate(s,cid,ref,items,notes,eid,extra):
+        saved.setdefault("extras",[]).append(extra)
+        if REFUSE_PAYMENT and any(f["api_name"]=="cf_payment_terms" for f in extra.get("custom_fields",[])):
+            raise c.BooksError("Zoho Books refused the request: Illegal value specified for a Dropdown field","120124")
+        saved["items"]=items; saved["notes"]=notes; return {"estimate_id":"E1","estimate_number":"EST-00099","created":True,"status":"draft"}
     def submit_estimate(s,eid): return True, ""
     def comment_estimate(s,eid,t): comments.append(t)
 b.BooksWriter=W; b.books_write_enabled=lambda: True; b.create_crm_deal=lambda *a: ""
@@ -25,6 +29,16 @@ print("\nok:",ok,msg)
 print("estimate lines:",json.dumps([x.get("item_id") or x.get("name") for x in saved["items"]]))
 assert len(saved["items"])==2 and not any("NOT IN ITEM MASTER" in str(x.get("name")) for x in saved["items"])
 print("\nchat note:\n"+state["important_note"]); assert comments and "xyzzy" in comments[0] and "unicorn" in comments[0]
+cf={f["api_name"]:f["value"] for f in saved["extras"][-1]["custom_fields"]}
+print("\nItem Unmapped field:\n"+cf["cf_item_unmapped"])
+assert cf["cf_payment_terms"]=="Credit" and "xyzzy" in cf["cf_item_unmapped"] and "unicorn" in cf["cf_item_unmapped"]
+assert "IMPORTANT" not in cf["cf_item_unmapped"] and "RK Steel team" not in cf["cf_item_unmapped"]
+# Books refuses the payment value: the estimate is still saved, and keeps the Item Unmapped field
+REFUSE_PAYMENT=True; saved.clear()
+ok2,_=b.create_zoho_estimate(dict(state,zoho_estimate={}),d,lambda *a,**k:None,allow_pending=True)
+last=saved["extras"][-1]["custom_fields"]; print("payment refused ->", ok2, [f["api_name"] for f in last])
+assert ok2 and len(saved["extras"])==2 and [f["api_name"] for f in last]==["cf_item_unmapped"]
+REFUSE_PAYMENT=False
 # none available
 st2={**state,"lines":[L("xyzzy widget","","xyzzy widget")],"zoho_estimate":{}}
 d2=c.build_draft(st2,b.line_label,b._norm_unit,b.ALLOWED_UNITS,cat)
