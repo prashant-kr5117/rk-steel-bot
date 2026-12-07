@@ -19,7 +19,10 @@ class W:
     def get_estimate(s, i): return dict(EST)
     def get_contact(s, i): return dict(CONTACT)
     def estimate_pdf(s, i): return b"%PDF-1.4 test"
-    def comment_estimate(s, i, t): comments.append(t)
+    def comment_estimate(s, i, t): comments.append(t); COMMENTS.setdefault(i, []).append(t)
+    def estimate_comments(s, i): return list(COMMENTS.get(i, []))
+    def recent_estimates(s, status, since): return [dict(e) for e in RECENT if e["status"] == status]
+COMMENTS, RECENT = {}, []
 b.BooksWriter = W
 b.books_configured = lambda: True
 b.salesiq_access_token = lambda: "tok"
@@ -79,6 +82,25 @@ FAIL_FIRST["on"] = False
 b.requests.post = lambda url, **kw: (posts.append((url, kw)) or R(400, {"code": 19610, "message": "This whatsapp template is inactive"}))
 code, out = hook(body={"estimate": {"estimate_id": "56"}}); print("inactive template ->", code, out)
 assert out["sent"] == 0 and len(posts) == n + 1 and "19610" in out["errors"][0]
+
+# Books did not call the bot: the check finds approved quotes itself, sends once, and never again
+b.requests.post = fake_post; FAIL_FIRST["on"] = False
+b.MEMORY_SEGMENT._d.clear()
+EST.update(estimate_id="60", estimate_number="QT-000041", status="approved", salesperson_name="Ravi Kumar")
+RECENT[:] = [dict(EST)]
+n = len(posts)
+out = b.poll_approved_estimates(); print("check ->", out)
+assert out["checked"] == 1 and out["notified"] == ["QT-000041: customer, salesperson"] and len(posts) == n + 2
+b.MEMORY_SEGMENT._d.clear()                       # a restart loses the cache: the Books comment still stops a repeat
+out = b.poll_approved_estimates(); print("check again after restart ->", out)
+assert out["notified"] == [] and len(posts) == n + 2
+code, out = hook(body={"estimate": {"estimate_id": "60"}}); print("Books webhook for the same quote ->", out)
+assert out["sent"] == 0 and len(posts) == n + 2
+with app.test_request_context("/zoho/estimate/poll?key=bad"):
+    assert b.handler(request)[1] == 404
+with app.test_request_context("/zoho/estimate/poll?key=" + "s"*30):
+    r = b.handler(request); print("manual check URL ->", r[1], r[0].get_json()); assert r[1] == 200
+os.environ["APPROVED_POLL_MINUTES"] = "0"; assert b.start_approval_poller() is False
 
 # not configured
 os.environ["SALESIQ_WA_APP_ID"] = ""

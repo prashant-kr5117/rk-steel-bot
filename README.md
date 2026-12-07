@@ -63,7 +63,7 @@ Key switches:
 - `ZOHO_CRM_ENABLED`: turn on the CRM features, including call-back tasks. The CRM token needs the Tasks scope.
 - `DELIVERED_WHATSAPP_NUMBERS` / `CRM_DELIVERED_CONTACT_IDS`: who receives the "order delivered" notice.
 - `UNMAPPED_ITEMS_FIELD` (default `cf_item_unmapped`): the multi-line Quote field "Item Unmapped" (not on the PDF). On customer orders the bot lists there the items that are not in the item list. Set it empty to turn this off.
-- `SALESIQ_WA_APP_ID` / `SALESIQ_WA_DEPARTMENT_ID`: turn on the "estimate approved" WhatsApp notice. It sends the SalesIQ template `estimate_approved_pdf` (change it with `SALESIQ_APPROVED_TEMPLATE`, or give `SALESIQ_APPROVED_TEMPLATE_ID`) with the estimate PDF to the customer and the salesperson on the estimate. The SalesIQ token needs the `SalesIQ.outbound.CREATE` scope. A Books workflow rule (Estimates, status Approved) must call `/zoho/estimate/approved?key=<DISPATCH_WEBHOOK_SECRET>`.
+- `SALESIQ_WA_APP_ID` / `SALESIQ_WA_DEPARTMENT_ID`: turn on the "estimate approved" WhatsApp notice. It sends the SalesIQ template `estimate_approved_pdf` (change it with `SALESIQ_APPROVED_TEMPLATE`, or give `SALESIQ_APPROVED_TEMPLATE_ID`) with the estimate PDF to the customer and the salesperson on the estimate. The SalesIQ token needs the `SalesIQ.outbound.CREATE` scope. Books does not run workflow rules when a quote is approved through its approval step, so the running bot also checks Books every `APPROVED_POLL_MINUTES` (default 5; `0` turns it off) for quotes approved in the last `APPROVED_POLL_HOURS` (default 6). A Books workflow rule calling `/zoho/estimate/approved?key=<DISPATCH_WEBHOOK_SECRET>` is optional. The comment "Approval notice sent on WhatsApp" on the quote records the notice, so it is sent only once.
 
 ## Deploy
 
@@ -105,6 +105,7 @@ Get the file from the project owner, keep it outside the repository, and run for
 | `/health` | Startup and config report (no secrets) |
 | `/zoho/salesorder/delivered?key=...` | Books workflow webhook for "Delivered" |
 | `/zoho/estimate/approved?key=...` | Books workflow webhook for "Estimate approved" |
+| `/zoho/estimate/poll?key=...` | Check Books now for newly approved quotes and send their notices (GET or POST) |
 | `/p/...`, `/pdf/...` | Signed order-portal and PDF links |
 | `/debug/unmatched` | Recent order lines that matched no item (needs `DEBUG_TOKEN`) |
 

@@ -583,6 +583,15 @@ class BooksError(Exception):
         self.user_message, self.detail = user_message, detail
 
 
+def _books_time(value):
+    """Books time '2026-12-07T13:55:14+0530' -> unix time (0 if unreadable)."""
+    from datetime import datetime
+    try:
+        return datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except ValueError:
+        return 0
+
+
 def _opt_key(value):
     """Dropdown option compared without case and extra spaces ('Pending ' == 'pending')."""
     return " ".join(str(value or "").split()).lower()
@@ -962,6 +971,29 @@ class BooksWriter:
             return
         useful = [e for e in errors if "invalid url" not in e.user_message.lower()]
         raise (useful or errors)[0]
+
+    def recent_estimates(self, status, since_ts, max_pages=3):
+        """Estimates with this status last changed at or after since_ts (unix time), newest first."""
+        out = []
+        for page in range(1, max_pages + 1):
+            data = self._call("GET", "/estimates", {"status": status, "sort_column": "last_modified_time",
+                                                    "sort_order": "D", "per_page": 50, "page": page})
+            rows = data.get("estimates", []) or []
+            for e in rows:
+                if _books_time(e.get("last_modified_time")) < since_ts:
+                    return out
+                out.append(e)
+            if not (data.get("page_context") or {}).get("has_more_page"):
+                break
+        return out
+
+    def estimate_comments(self, estimate_id):
+        """Comment texts on the estimate, or None if Books could not be read."""
+        try:
+            data = self._call("GET", f"/estimates/{estimate_id}/comments")
+        except BooksError:
+            return None
+        return [str(c.get("description", "")) for c in data.get("comments", []) or []]
 
     def comment_estimate(self, estimate_id, text):
         """Internal comment on the estimate (seen by staff in Books, not printed). Never fatal."""

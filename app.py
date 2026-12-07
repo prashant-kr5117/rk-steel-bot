@@ -22,5 +22,6 @@ def entry(path):
 
 if __name__ == "__main__":
     port = int(os.getenv("X_ZOHO_CATALYST_LISTEN_PORT", "9000"))
+    bot.start_approval_poller()   # checks Books for newly approved quotes (WhatsApp notice with PDF)
     from waitress import serve  # production web server (pure Python)
     serve(app, host="0.0.0.0", port=port)

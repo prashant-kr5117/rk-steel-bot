@@ -3036,6 +3036,8 @@ def handler(request: Request):
         return jsonify({"status": "ok", "service": "rk-steel-salesiq-zobot"}), 200
     if path.endswith("/zoho/estimate/approved") and request.method == "POST":
         return estimate_approved_webhook(request)
+    if path.endswith("/zoho/estimate/poll") and request.method in ("GET", "POST"):
+        return estimate_poll_webhook(request)
     if path.endswith("/zoho/salesorder/delivered") and request.method == "POST":
         return delivered_webhook(request)
     if path.endswith("/zoho/salesorder") and request.method == "POST":
@@ -3682,6 +3684,7 @@ rk_portal.ON_STATUS_CHANGE = _portal_status_changed
 #          (their number from SALES_ROSTER_JSON). Once per estimate.
 # Template text: Estimate %estimate_no% for %customer% has been approved. Please find the PDF attached.
 APPROVED_STATUSES = {"approved", "sent", "accepted"}
+APPROVAL_SENT_MARK = "Approval notice sent on WhatsApp"
 
 
 def approved_settings():
@@ -3810,6 +3813,13 @@ def notify_estimate_approved(est, segment, note):
     if seen:
         return {"sent": 0, "reason": "approval notice already sent for this estimate"}
     writer = BooksWriter(note=note)
+    # The Books comment is the lasting record (the cache can be lost on a restart): never send twice.
+    comments = writer.estimate_comments(est_id)
+    if comments is None:
+        return {"sent": 0, "reason": "could not read the estimate comments from Zoho Books; will retry"}
+    if any(APPROVAL_SENT_MARK in c for c in comments):
+        write_cache(segment, key, {"at": int(time.time()), "estimate": number, "to": ["(earlier)"]}, 48)
+        return {"sent": 0, "reason": "approval notice already sent for this estimate"}
     people = approval_recipients(est, writer)
     if not people:
         return {"sent": 0, "reason": "no customer mobile or roster salesperson for this estimate"}
@@ -3826,7 +3836,7 @@ def notify_estimate_approved(est, segment, note):
             out["errors"].append(f"{who}: {detail}"[:200])
     if out["sent"]:
         write_cache(segment, key, {"at": int(time.time()), "estimate": number, "to": out["to"]}, 48)
-        writer.comment_estimate(est_id, "Approval notice sent on WhatsApp to " + " and ".join(out["to"]) +
+        writer.comment_estimate(est_id, APPROVAL_SENT_MARK + " to " + " and ".join(out["to"]) +
                                 ("" if pdf else " (without PDF: could not download it)") + ".")
     LOG.info("Approval notice for %s: sent=%s to=%s errors=%s", number, out["sent"], out["to"], out["errors"][:2])
     return out
@@ -3866,6 +3876,80 @@ def estimate_approved_webhook(request):
         return jsonify({"sent": 0, "reason": f"estimate status is '{status or 'blank'}', not approved"}), 200
     result = notify_estimate_approved(dict(est, estimate_id=est_id), _segment_for(request), note)
     return jsonify(result), (200 if result.get("sent") or result.get("reason") else 502)
+
+
+# Books does not run workflow rules when a quote is approved through its approval step, so the bot also
+# looks for newly approved quotes itself: every APPROVED_POLL_MINUTES (default 5) in the running app, and on
+# GET/POST /zoho/estimate/poll?key=<DISPATCH_WEBHOOK_SECRET> (manual check, or a Catalyst cron).
+# Quotes approved in the last APPROVED_POLL_HOURS (default 6) get the notice once (Books comment = record).
+_POLL_LOCK = threading.Lock()
+
+
+def poll_approved_estimates(segment=None):
+    if not (approved_configured() and books_configured()):
+        return {"checked": 0, "reason": "approval notice or Zoho Books not configured"}
+    if not _POLL_LOCK.acquire(blocking=False):
+        return {"checked": 0, "reason": "a check is already running"}
+    try:
+        note = lambda st, code, detail="": _cb_note(st, code, 0, detail)
+        hours = float(os.getenv("APPROVED_POLL_HOURS", "6") or 6)
+        since = time.time() - hours * 3600
+        w = BooksWriter(note=note)
+        seen, out = set(), {"checked": 0, "notified": [], "errors": []}
+        for status in ("approved", "sent", "accepted"):
+            try:
+                rows = w.recent_estimates(status, since)
+            except BooksError as exc:
+                out["errors"].append(f"{status}: {exc.user_message[:120]}")
+                continue
+            for e in rows:
+                est_id = str(e.get("estimate_id") or "")
+                if not est_id or est_id in seen:
+                    continue
+                seen.add(est_id)
+                out["checked"] += 1
+                r = notify_estimate_approved(dict(e, estimate_id=est_id), segment or MEMORY_SEGMENT, note)
+                if r.get("sent"):
+                    out["notified"].append(f"{e.get('estimate_number')}: {', '.join(r['to'])}")
+                elif r.get("errors"):
+                    out["errors"].append(f"{e.get('estimate_number')}: {r['errors'][0]}"[:200])
+        if out["notified"] or out["errors"]:
+            LOG.info("Approved-quote check: %s", json.dumps(out)[:600])
+        return out
+    finally:
+        _POLL_LOCK.release()
+
+
+def estimate_poll_webhook(request):
+    secret = wa_settings()["secret"]
+    given = request.args.get("key", "") or request.headers.get("X-RK-Key", "")
+    if not secret or not given or not secrets.compare_digest(given, secret):
+        return jsonify({"error": "not found"}), 404
+    return jsonify(poll_approved_estimates(_segment_for(request))), 200
+
+
+_POLLER_STARTED = False
+
+
+def start_approval_poller():
+    """Background check for approved quotes (started by app.py, not on import, so tests stay offline)."""
+    global _POLLER_STARTED
+    minutes = float(os.getenv("APPROVED_POLL_MINUTES", "5") or 0)
+    if _POLLER_STARTED or minutes <= 0:
+        return False
+    _POLLER_STARTED = True
+
+    def run():
+        time.sleep(30)                                   # let the app start first
+        while True:
+            try:
+                poll_approved_estimates()
+            except Exception:
+                LOG.exception("Approved-quote check failed")
+            time.sleep(minutes * 60)
+    threading.Thread(target=run, daemon=True, name="approved-quotes").start()
+    LOG.info("Approved-quote check every %s min", minutes)
+    return True
 
 
 def crm_dispatch(so, number, link, note):
