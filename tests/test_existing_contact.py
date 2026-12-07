@@ -36,6 +36,19 @@ try:
 except c.BooksError as e:
     print("not found ->", e.user_message); assert "could not be matched" in e.user_message
 
+# two contacts named "Prashant": the one with this phone (or email) is used; none of them -> stop
+TWO = [{"contact_id": "1", "contact_name": "Prashant", "mobile": "+91 98100 00000"},
+       {"contact_id": "2", "contact_name": "prashant", "mobile": "+91 78272 43099", "email": "p@x.com"}]
+c.requests.request = lambda m, u, **kw: R(200, {"code": 0, "contacts": TWO})
+assert w.find_or_create_customer("Prashant", "+917827243099") == ("2", False)
+assert w.find_or_create_customer("Prashant", "", email="P@x.com") == ("2", False)
+assert w.find_or_create_customer("Prashant", "+919999999999") == ("1", False)        # exact name "Prashant"
+try:
+    w.find_or_create_customer("PRASHANT", "+919999999999"); raise SystemExit("should have stopped")
+except c.BooksError as e:
+    assert "2 customers" in e.user_message
+print("two customers named Prashant -> picked by phone / email / exact name, else stop")
+
 # any other Books error is passed on unchanged
 c.requests.request = lambda m, u, **kw: R(200, {"code": 0, "contacts": []}) if m == "GET" else R(400, {"code": 1001, "message": "Invalid"})
 try:

@@ -24,5 +24,5 @@ r,t,res=run(True); print(r["action"], "|", " /// ".join(r["replies"])); print("T
 r,t,res=run(False); print("\nno CRM ->", r["action"], "|", r["replies"][0][-90:]); assert not t and r["action"]=="forward"
 r,t,res=run(True, ok=False, msg="none of the items are in the Books item list"); print("\nnone available ->", r["action"], "| task:", t[0][0]); assert t and r["action"]=="forward"
 print("ALL OK")
-r,t,res=run(True, ok=False, msg="Zoho Books refused the request: something"); print("estimate failed ->", r["action"], "|", " /// ".join(r["replies"])); assert len(r["replies"])==2 and "NOT in your estimate" in r["replies"][1]
+r,t,res=run(True, ok=False, msg="Zoho Books refused the request: something"); print("estimate failed ->", r["action"], "|", " /// ".join(r["replies"])); assert len(r["replies"])==2 and "did not match our inventory" in r["replies"][1] and "confirm them to you" in r["replies"][1]
 print("ALL OK 2")

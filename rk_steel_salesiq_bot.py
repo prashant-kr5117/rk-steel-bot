@@ -1841,10 +1841,10 @@ def create_callback(state, why, details=""):
 def customer_missing_message(note, callback):
     """The important note as the customer sees it (own message)."""
     rows = [r for r in note.split("\n")[1:] if r and not r.startswith("RK Steel team:")]
-    return ("⚠️ Important: these items are not in our item list, so they are NOT in your estimate:\n" +
+    return ("⚠️ These items did not match our inventory, so they are not in your estimate yet:\n" +
             "\n".join(rows) + "\n\n" +
-            ("📞 Our team will call you about these items." if callback else
-             "Our team will check these items and contact you.") +
+            "We have informed our team; they will check these items and confirm them to you." +
+            (" 📞 They may call you." if callback else "") +
             " You can also send a photo of them here.")
 
 

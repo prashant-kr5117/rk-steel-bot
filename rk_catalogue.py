@@ -666,6 +666,16 @@ class BooksWriter:
         gst_hits = [c for c in hits if gstin_n and str(c.get("gst_no", "")).strip().upper() == gstin_n]
         if len(gst_hits) == 1:                      # GSTIN identifies the firm exactly
             return str(gst_hits[0]["contact_id"]), False
+        if len(hits) > 1:
+            # Several matches (e.g. two contacts named "Prashant"): the one with this phone, else this email,
+            # else this exact name - only when exactly one contact is left.
+            def _phone(c):
+                return re.sub(r"\D", "", str(c.get("phone", "")) + " " + str(c.get("mobile", "")))
+            for narrow in ([c for c in hits if phone_d and phone_d in _phone(c)],
+                           [c for c in hits if email_n and str(c.get("email", "")).strip().lower() == email_n],
+                           [c for c in hits if str(c.get("contact_name", "")).strip() == name.strip()]):
+                if len(narrow) == 1:
+                    return str(narrow[0]["contact_id"]), False
         if len(hits) == 1:
             return str(hits[0]["contact_id"]), False
         if len(hits) > 1:
