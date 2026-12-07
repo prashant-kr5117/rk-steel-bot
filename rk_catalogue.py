@@ -652,8 +652,33 @@ class BooksWriter:
         if gstin_n:
             body["gst_treatment"] = "business_gst"          # [VERIFY] Books India GST fields
             body["gst_no"] = gstin_n
-        created = self._call("POST", "/contacts", body=body)
+        try:
+            created = self._call("POST", "/contacts", body=body)
+        except BooksError as exc:
+            if '"code":3062' not in exc.detail.replace(" ", ""):
+                raise
+            # The name is taken by a contact the search above does not return (inactive, or a vendor).
+            return self._existing_contact(name), False
         return str(created["contact"]["contact_id"]), True
+
+    def _existing_contact(self, name):
+        """The contact Books says already has this name: use it when it is an active customer, else stop
+        with a message the team can act on (never reactivate or convert a contact automatically)."""
+        name_n = name.strip().lower()
+        data = self._call("GET", "/contacts", {"contact_name": name.strip()[:100], "filter_by": "Status.All"})
+        same = [c for c in data.get("contacts", []) or [] if str(c.get("contact_name", "")).strip().lower() == name_n]
+        if len(same) != 1:
+            raise BooksError(f"A contact named '{name}' already exists in Zoho Books but could not be matched. "
+                             "Please check it in Zoho - nothing was created.")
+        c = same[0]
+        kind, status = str(c.get("contact_type", "")).lower(), str(c.get("status", "active")).lower()
+        if kind not in ("customer", "") and kind != "both":
+            raise BooksError(f"'{name}' exists in Zoho Books as a {kind}, not a customer. Please make it a customer "
+                             "or use another name - nothing was created.")
+        if status != "active":
+            raise BooksError(f"The customer '{name}' exists in Zoho Books but is {status}. Please mark it active "
+                             "in Zoho - nothing was created.")
+        return str(c["contact_id"])
 
     def get_salesorder(self, salesorder_id):
         """Sales Order header (number, customer, reference, linked CRM deal). Empty dict if unreadable."""
