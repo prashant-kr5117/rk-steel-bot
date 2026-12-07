@@ -14,8 +14,10 @@ os.environ.pop("PORTAL_SECRET")
 import rk_catalogue as c
 calls=[]
 SO={"salesorder_id":"9","customer_id":"77","line_items":[{"a":1},{"b":2}],"custom_fields":[{"api_name":"cf_dispatch_status","customfield_id":"555","value":"Pending"}]}
+FIELDS={"fields":[{"api_name":"cf_dispatch_status","data_type":"dropdown","values":[{"name":"Pending "},{"name":"Ready to Dispatch "},{"name":"Packed "},{"name":"Dispatched"},{"name":"Delivered "}]}]}
 def mk(fail_first):
     def fake(self, method, path, params=None, body=None):
+        if path=="/settings/fields": return FIELDS
         calls.append((method, path, body))
         if path.endswith("/customfields"): raise c.BooksError("Zoho Books refused the request: Invalid URL Passed","x")
         if fail_first and "api_name" in str(body): raise c.BooksError("Zoho Books refused the request: Invalid value for Dispatch Status","x")
@@ -24,10 +26,15 @@ def mk(fail_first):
 c.BooksWriter._call=mk(False); calls.clear()
 c.BooksWriter(note=lambda *a:None).set_salesorder_field("9","cf_dispatch_status","Packed",so=SO)
 assert len(calls)==1 and calls[0][2]["customer_id"]=="77" and "line_items" not in calls[0][2]; print("OK first try:", calls[0][1], calls[0][2])
+assert calls[0][2]["custom_fields"][0]["value"]=="Packed "; print("OK sends the Books option exactly ('Packed ' with its trailing space)")
+assert c.same_option("Ready to Dispatch ","ready to  dispatch") and p.dispatch_status(SO,"cf_dispatch_status")=="Pending"
+SO2=dict(SO,custom_fields=[{"api_name":"cf_dispatch_status","value":"Delivered "}]); assert p.dispatch_status(SO2,"cf_dispatch_status")=="Delivered"
+assert "Ready to Dispatch" in p.portal_settings()["statuses"]; print("OK statuses match the Books field")
 c.BooksWriter._call=mk(True); calls.clear()
 c.BooksWriter(note=lambda *a:None).set_salesorder_field("9","cf_dispatch_status","Packed",so=SO)
 assert calls[1][2]["custom_fields"][0]["customfield_id"]=="555"; print("OK falls back to customfield_id")
 def allfail(self, method, path, params=None, body=None):
+    if path=="/settings/fields": return FIELDS
     if path.endswith("/customfields"): raise c.BooksError("Zoho Books refused the request: Invalid URL Passed","x")
     raise c.BooksError("Zoho Books refused the request: Ready for Dispatch is not a valid option","x")
 c.BooksWriter._call=allfail

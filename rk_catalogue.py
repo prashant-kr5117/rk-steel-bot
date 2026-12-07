@@ -583,6 +583,19 @@ class BooksError(Exception):
         self.user_message, self.detail = user_message, detail
 
 
+def _opt_key(value):
+    """Dropdown option compared without case and extra spaces ('Pending ' == 'pending')."""
+    return " ".join(str(value or "").split()).lower()
+
+
+def same_option(a, b):
+    return _opt_key(a) == _opt_key(b)
+
+
+_DROPDOWNS = {}            # (entity, api_name) -> (loaded_at, [option names exactly as in Books])
+_DROPDOWN_TTL = 600
+
+
 class BooksWriter:
     def __init__(self, note=None, as_submitter=False):
         self.note = note or (lambda stage, status, detail="": None)
@@ -607,6 +620,30 @@ class BooksWriter:
             raise BooksError("Zoho Books refused the request: " + str(data.get("message", f"HTTP {r.status_code}"))[:160],
                              r.text[:300])
         return data
+
+    def dropdown_value(self, entity, api_name, value):
+        """The Books dropdown option that matches value ignoring case and spaces, e.g. 'Pending' ->
+        'Pending ' when the option was saved with a trailing space. value unchanged when the field is not a
+        dropdown, has no such option, or the field list cannot be read (Books then gives its own error)."""
+        if not isinstance(value, str) or not value.strip():
+            return value
+        key = (entity, api_name)
+        cached = _DROPDOWNS.get(key)
+        if not cached or time.time() - cached[0] > _DROPDOWN_TTL:
+            try:
+                data = self._call("GET", "/settings/fields", {"entity": entity, "filter_custom_fields": "true"})
+            except BooksError:
+                return value
+            for f in data.get("fields", []) or []:
+                if f.get("data_type") == "dropdown":
+                    _DROPDOWNS[(entity, f.get("api_name"))] = (time.time(), [str(v.get("name", "")) for v in
+                                                                            f.get("values") or [] if v.get("is_active", True)])
+            cached = _DROPDOWNS.setdefault(key, (time.time(), []))
+        return next((o for o in cached[1] if same_option(o, value)), value)
+
+    def _dropdown_fields(self, entity, fields):
+        return [dict(f, value=self.dropdown_value(entity, f["api_name"], f.get("value"))) if f.get("api_name") else f
+                for f in fields or []]
 
     # -- customer -------------------------------------------------------------------------------
     def find_or_create_customer(self, name, phone="", contact_name="", email="", gstin="", mobile=""):
@@ -704,6 +741,8 @@ class BooksWriter:
         if notes:
             body["notes"] = notes[:1000]
         body.update(extra or {})
+        if body.get("custom_fields"):
+            body["custom_fields"] = self._dropdown_fields("estimate", body["custom_fields"])
         if not existing_id:
             found = self._call("GET", "/estimates", {"reference_number": reference})
             same = [e for e in found.get("estimates", []) or [] if str(e.get("reference_number")) == reference]
@@ -842,6 +881,7 @@ class BooksWriter:
         Line items are not sent, so Books leaves them unchanged; the result is checked anyway.
         If all fail, Books' most useful message is raised (not "Invalid URL Passed")."""
         so = so or self.salesorder(salesorder_id)
+        value = self.dropdown_value("salesorder", api_name, value)
         before = len(so.get("line_items") or [])
         cf_id = next((str(c.get("customfield_id")) for c in so.get("custom_fields") or []
                       if c.get("api_name") == api_name and c.get("customfield_id")), "")

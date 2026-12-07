@@ -3837,6 +3837,9 @@ def estimate_approved_webhook(request):
     secret = wa_settings()["secret"]
     given = request.args.get("key", "") or request.headers.get("X-RK-Key", "")
     if not secret or not given or not secrets.compare_digest(given, secret):
+        # Lengths only, never the values: enough to see a missing/short secret or a key typo.
+        LOG.warning("Estimate approved webhook refused (404): DISPATCH_WEBHOOK_SECRET %s, key in URL %s chars",
+                    f"{len(secret)} chars" if secret else "NOT SET", len(given))
         return jsonify({"error": "not found"}), 404
     data = request.get_json(silent=True)
     data = data if isinstance(data, dict) else {}
@@ -3844,15 +3847,22 @@ def estimate_approved_webhook(request):
         data = data["estimate"]
     est_id = str(data.get("estimate_id") or request.form.get("estimate_id") or request.args.get("estimate_id") or "").strip()
     if not est_id:
+        LOG.warning("Estimate approved webhook (400): no estimate_id; body keys %s", sorted(data)[:10])
         return jsonify({"sent": 0, "reason": "estimate_id missing"}), 400
     if not approved_configured():
+        s = approved_settings()
+        LOG.warning("Estimate approved webhook (503): salesiq token %s, SALESIQ_WA_APP_ID %s, SALESIQ_WA_DEPARTMENT_ID %s",
+                    "ok" if callbacks_configured() else "MISSING", "ok" if s["app_id"] else "MISSING",
+                    "ok" if s["department_id"] else "MISSING")
         return jsonify({"sent": 0, "reason": "SalesIQ token, SALESIQ_WA_APP_ID or SALESIQ_WA_DEPARTMENT_ID not set"}), 503
     note = lambda st, code, detail="": _cb_note(st, code, 0, detail)
     est = BooksWriter(note=note).get_estimate(est_id) if books_configured() else {}
     if not est:
+        LOG.warning("Estimate approved webhook (502): could not read estimate %s from Books", est_id)
         return jsonify({"sent": 0, "reason": "could not read the estimate from Zoho Books"}), 502
     status = str(est.get("status", "")).lower()
     if status not in APPROVED_STATUSES:
+        LOG.info("Estimate approved webhook: %s has status '%s', nothing sent", est.get("estimate_number"), status)
         return jsonify({"sent": 0, "reason": f"estimate status is '{status or 'blank'}', not approved"}), 200
     result = notify_estimate_approved(dict(est, estimate_id=est_id), _segment_for(request), note)
     return jsonify(result), (200 if result.get("sent") or result.get("reason") else 502)

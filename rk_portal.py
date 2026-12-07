@@ -27,7 +27,12 @@ import urllib.parse
 
 from flask import make_response, redirect
 
-from rk_catalogue import BooksError, BooksWriter, books_configured, custom_field_value, inr
+from rk_catalogue import BooksError, BooksWriter, books_configured, custom_field_value, inr, same_option
+
+
+def dispatch_status(so, field):
+    """The order's dispatch status, without the stray spaces Books dropdown options may carry."""
+    return " ".join(str(custom_field_value(so, field) or "").split()) or "Pending"
 
 LOG = logging.getLogger("rksteel")
 _EPHEMERAL_SECRET = secrets.token_hex(32)
@@ -39,7 +44,7 @@ ON_STATUS_CHANGE = None
 
 def portal_settings():
     statuses = [s.strip() for s in os.getenv("DISPATCH_STATUSES",
-                                             "Pending,Ready for Dispatch,Packed,Dispatched,Delivered").split(",") if s.strip()]
+                                             "Pending,Ready to Dispatch,Packed,Dispatched,Delivered").split(",") if s.strip()]
     return {"secret": os.getenv("PORTAL_SECRET", "").strip(),
             "hours": max(1, min(24 * 7, int(os.getenv("PORTAL_LINK_HOURS", "12") or 12))),
             "pdf_hours": max(1, min(24 * 30, int(os.getenv("PDF_LINK_HOURS", "72") or 72))),
@@ -207,7 +212,7 @@ def list_page(token, claims, args):
     except BooksError as exc:
         return _page("Sales Orders", claims, f"<div class=err>{_e(exc.user_message)}</div>", 502)
     if want:
-        kept = [o for o in orders if (custom_field_value(o, s["field"]) or "Pending").lower() == want.lower()]
+        kept = [o for o in orders if same_option(dispatch_status(o, s["field"]), want)]
         hidden_status, orders = len(orders) - len(kept), kept
     base = f"/p/{token}"
     chips = [f"<a class='chip{' on' if not want else ''}' href='{base}?q={urllib.parse.quote(q)}'>All</a>"]
@@ -215,7 +220,7 @@ def list_page(token, claims, args):
         chips.append(f"<a class='chip{' on' if want == st else ''}' href='{base}?q={urllib.parse.quote(q)}&st={urllib.parse.quote(st)}'>{_e(st)}</a>")
     cards = []
     for o in orders:
-        ds = custom_field_value(o, s["field"]) or "Pending"
+        ds = dispatch_status(o, s["field"])
         try:
             amt = inr(float(o.get("total") or 0))
         except (TypeError, ValueError):
@@ -256,7 +261,7 @@ def detail_page(token, claims, so_id, msg="", err=""):
         return _page("Sales Order", claims, f"<div class=err>{_e(exc.user_message)}</div>", 502)
     if not so or not _mine(claims, so):
         return _page("Sales Order", claims, "<div class=err>Sales order not found.</div>", 404)
-    ds = custom_field_value(so, s["field"]) or "Pending"
+    ds = dispatch_status(so, s["field"])
     rows = "".join(
         f"<tr><td>{_e(li.get('name') or li.get('description'))}"
         + (f"<div class=note>{_e(li.get('description'))}</div>" if li.get('description') and li.get('name') else "")
@@ -266,7 +271,7 @@ def detail_page(token, claims, so_id, msg="", err=""):
     base = f"/p/{token}"
     edit = ""
     if _can_edit(claims):
-        opts = "".join(f"<option{' selected' if st.lower() == ds.lower() else ''}>{_e(st)}</option>" for st in s["statuses"])
+        opts = "".join(f"<option{' selected' if same_option(st, ds) else ''}>{_e(st)}</option>" for st in s["statuses"])
         edit = (f"<div class=card><h2>Dispatch status</h2><form method=post action='{base}/so/{_e(so_id)}/status'>"
                 f"<select name=status>{opts}</select><button class='btn block'>Update status</button></form></div>")
     body = ((f"<div class=ok>{_e(msg)}</div>" if msg else "") + (f"<div class=err>{_e(err)}</div>" if err else "") +
@@ -298,7 +303,7 @@ def update_status(token, claims, so_id, form):
     w = BooksWriter(note=_note)
     try:
         so = w.salesorder(so_id)
-        old = custom_field_value(so, s["field"]) or "Pending"
+        old = dispatch_status(so, s["field"])
         w.set_salesorder_field(so_id, s["field"], new, so=so)
     except BooksError as exc:
         LOG.error("Dispatch status update failed: %s", exc.detail[:200])
@@ -306,7 +311,7 @@ def update_status(token, claims, so_id, form):
     w.comment_salesorder(so_id, f"Dispatch status: {old} → {new} (by {claims.get('n') or claims.get('r')} "
                                 f"…{claims.get('ph', '')}, via WhatsApp order list)")
     LOG.info("Dispatch status %s: %s -> %s by %s", so.get("salesorder_number"), old, new, claims.get("r"))
-    if ON_STATUS_CHANGE and new != old:
+    if ON_STATUS_CHANGE and not same_option(new, old):
         try:
             ON_STATUS_CHANGE(so_id, so, old, new)
         except Exception:
