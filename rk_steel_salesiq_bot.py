@@ -403,7 +403,7 @@ _STATUS_OR_PAYMENT = re.compile(
     r"\b(paid|payment (?:done|sent|made|kar di(?:ya)?)|utr|receipt|balance|outstanding|"
     r"where is my order|order status|track(?:ing)? (?:my )?order|kab (?:aayega|milega|aaega)|"
     r"(?:is|was) (?:it )?(?:dispatched|delivered)|not (?:yet )?(?:received|delivered))\b", re.I)
-_HUMAN = re.compile(r"\b(human|real person|salesperson|sales person|call me|agent|executive|baat karni|baat karo)\b", re.I)
+_HUMAN = re.compile(r"\b(human|real person|salesperson|sales person|call me|baat karni|baat karo)\b", re.I)
 _REQUIREMENT = re.compile(r"\b(quote|quotation|estimate|price|rate|bhav|order|need|require|requirement|chahiye|chahie|chaiye|chahte|mangta|"
                           r"sariya|sariye|tmt|pipe|plate|sheet|angle|channel|beam|valve|pump)\b", re.I)
 
