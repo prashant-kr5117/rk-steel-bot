@@ -94,3 +94,17 @@ with app.test_request_context():
 assert c._field_options({"options": ["A", "B", "a"]}) == ["A", "B"]
 assert c._field_options({"values": [{"value": "Z", "is_active": True}]}) == ["Z"]
 print("ALL OK")
+
+# Books stores options with a trailing space ("Delivered "): the page shows "Delivered", Books gets "Delivered " back.
+opts = c._field_options({"values": [{"name": "Pending", "order": 1}, {"name": "Delivered ", "order": 2}]})
+assert opts == ["Pending", "Delivered"], opts
+assert c.exact_option("Delivered") == "Delivered " and c.exact_option("Pending") == "Pending"
+sent = []
+_orig = c.BooksWriter._call
+c.BooksWriter._call = lambda self, m, p, params=None, body=None: sent.append(body) or {"salesorder": {}}
+c.BooksWriter(note=lambda *a: None).set_salesorder_field("9", "cf_dispatch_status", "Delivered",
+                                                         so={"customer_id": "1", "line_items": []})
+c.BooksWriter._call = _orig
+assert sent[0]["custom_fields"][0]["value"] == "Delivered ", sent
+assert c.custom_field_value({"custom_fields": [{"api_name": "cf_x", "value": "Delivered "}]}, "cf_x") == "Delivered"
+print("OK trailing-space option sent back exactly as Books stores it")

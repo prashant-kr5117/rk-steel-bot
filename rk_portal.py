@@ -28,7 +28,7 @@ import urllib.parse
 
 from flask import make_response, redirect
 
-from rk_catalogue import BooksError, BooksWriter, books_configured, custom_field_value, inr
+from rk_catalogue import BooksError, BooksWriter, books_configured, custom_field_value, exact_option, inr
 
 LOG = logging.getLogger("rksteel")
 _EPHEMERAL_SECRET = secrets.token_hex(32)
@@ -350,7 +350,8 @@ def update_status(token, claims, so_id, form):
         old = custom_field_value(so, s["field"]) or blank_label(statuses)
         w.set_salesorder_field(so_id, s["field"], new, so=so)
     except BooksError as exc:
-        LOG.error("Dispatch status update failed: %s", exc.detail[:200])
+        LOG.error("Dispatch status update failed: %s (sent %r; Books options as read: %r)", exc.detail[:200],
+                  exact_option(new), [exact_option(st) for st in statuses])
         return detail_page(token, claims, so_id, err="Could not update: " + exc.user_message)
     w.comment_salesorder(so_id, f"Dispatch status: {old} → {new} (by {claims.get('n') or claims.get('r')} "
                                 f"…{claims.get('ph', '')}, via WhatsApp order list)")

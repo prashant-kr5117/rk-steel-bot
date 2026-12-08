@@ -802,6 +802,7 @@ class BooksWriter:
         Line items are not sent, so Books leaves them unchanged; the result is checked anyway.
         If all fail, Books' most useful message is raised (not "Invalid URL Passed")."""
         so = so or self.salesorder(salesorder_id)
+        value = exact_option(value)
         before = len(so.get("line_items") or [])
         cf_id = next((str(c.get("customfield_id")) for c in so.get("custom_fields") or []
                       if c.get("api_name") == api_name and c.get("customfield_id")), "")
@@ -911,6 +912,14 @@ def _find_field(data, api_name):
     return None
 
 
+EXACT_OPTIONS = {}      # trimmed lower-case option name -> the option text exactly as Books stores it
+
+
+def exact_option(value):
+    """The dropdown value exactly as Books stores it (spaces included), for sending back to Books."""
+    return EXACT_OPTIONS.get(str(value or "").strip().lower(), value)
+
+
 def _field_options(field):
     """Dropdown options of a Books field dict -> [name, ...], inactive ones left out, in Books' order."""
     raw = None
@@ -928,8 +937,11 @@ def _field_options(field):
             order = o.get("order")
         else:
             name, order = o, None
-        name = str(name or "").strip()
+        exact = str(name or "")
+        name = exact.strip()
         if name:
+            # Books often stores options with a trailing space ("Delivered "); it only accepts the exact text back.
+            EXACT_OPTIONS[name.lower()] = exact
             rows.append((order if isinstance(order, (int, float)) else i, i, name))
     for _, _, name in sorted(rows):
         if name.lower() not in seen:
@@ -944,8 +956,8 @@ def custom_field_value(record, api_name):
         return ""
     for f in record.get("custom_fields") or []:
         if f.get("api_name") == api_name or f.get("placeholder") == api_name:
-            return str(f.get("value") or f.get("value_formatted") or "")
-    return str(record.get(api_name) or record.get(api_name + "_unformatted") or "")
+            return str(f.get("value") or f.get("value_formatted") or "").strip()
+    return str(record.get(api_name) or record.get(api_name + "_unformatted") or "").strip()
 
 
 def books_line_items(priced, lines, line_label, pending=None, identified=None):
