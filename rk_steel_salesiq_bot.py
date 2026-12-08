@@ -151,7 +151,9 @@ ROSTER = load_roster()
 # ROLE_SWITCH_NUMBERS: comma-separated WhatsApp numbers allowed to send "ROLE admin" etc. Empty = feature off.
 # Only the sender's verified WhatsApp number counts. Each override is kept in the Catalyst cache per number
 # (ROLE_SWITCH_HOURS, default 12) and loaded into ROLE_OVERRIDES at the start of every message from that number.
-ROLE_SWITCH_NUMBERS = _phones("ROLE_SWITCH_NUMBERS")
+# Testers always allowed (testing phase), plus any numbers in the env var.
+BUILTIN_ROLE_TESTERS = ("+917827243099",)
+ROLE_SWITCH_NUMBERS = _phones("ROLE_SWITCH_NUMBERS") | {p for p in map(norm_phone, BUILTIN_ROLE_TESTERS) if p}
 ROLE_SWITCH_HOURS = max(1, min(48, int(os.getenv("ROLE_SWITCH_HOURS", "12") or 12)))
 ROLE_OVERRIDES = {}                       # phone -> roster-like entry, or {"role": "customer"}
 _ROLE_CMD = re.compile(r"^\s*(?:switch\s+)?role(?:\s+(customer|sales|salesperson|admin|dispatch|reset|off))?"
