@@ -707,16 +707,29 @@ class BooksWriter:
             return False, "staff user could not submit: " + exc.user_message
 
     # -- lookups for status / portal --------------------------------------------------------------
+    def _find_numbered(self, plural, key, number):
+        """Record by its number. Exact match first; otherwise match by the number's value, so a customer's
+        "QT-18" or "EST-18" finds QT-000018 whatever prefix or zero-padding Books uses. {} if none."""
+        rows = self._call("GET", f"/{plural}", {key: number}).get(plural, []) or []
+        hit = [r for r in rows if str(r.get(key, "")).upper() == number.upper()]
+        if hit:
+            return hit[0]
+        want = _number_value(number)
+        if want is None:
+            return {}
+        try:
+            rows = self._call("GET", f"/{plural}", {key + "_contains": str(want)}).get(plural, []) or []
+        except BooksError:
+            return {}
+        hit = [r for r in rows if _number_value(r.get(key)) == want]
+        return hit[0] if hit else {}
+
     def find_estimate(self, number):
-        """Estimate header by its number (e.g. EST-00045), or {}."""
-        rows = self._call("GET", "/estimates", {"estimate_number": number}).get("estimates", []) or []
-        rows = [r for r in rows if str(r.get("estimate_number", "")).upper() == number.upper()]
-        return rows[0] if rows else {}
+        """Estimate header by its number (e.g. QT-000045, QT-45), or {}."""
+        return self._find_numbered("estimates", "estimate_number", number)
 
     def find_salesorder(self, number):
-        rows = self._call("GET", "/salesorders", {"salesorder_number": number}).get("salesorders", []) or []
-        rows = [r for r in rows if str(r.get("salesorder_number", "")).upper() == number.upper()]
-        return rows[0] if rows else {}
+        return self._find_numbered("salesorders", "salesorder_number", number)
 
     def salesorder_for_estimate(self, est):
         """The Sales Order converted from this estimate. Books copies the estimate's reference number (or
@@ -876,6 +889,12 @@ class BooksWriter:
 
     def create_item(self, fields):
         return self._call("POST", "/items", body=dict(fields, item_type=fields.get("item_type", "sales"))).get("item", {}) or {}
+
+
+def _number_value(number):
+    """Value of the trailing digits of a document number: "QT-000018" -> 18. None if there are none."""
+    m = re.search(r"(\d+)\s*$", str(number or ""))
+    return int(m.group(1)) if m else None
 
 
 def _find_field(data, api_name):

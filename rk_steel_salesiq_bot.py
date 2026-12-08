@@ -3,7 +3,7 @@
 v2.0 ROLE FLOWS (roles come from SALES_ROSTER_JSON, by verified WhatsApp number)
   customer     items (text/photo/Excel) -> name, phone, email*, GST*, payment option -> items matched in Books
                -> confirm -> Books contact + CRM deal + estimate (payment custom field) sent for approval.
-               "status EST-…" -> under approval, or the Sales Order + PDF link once the Admin has converted it.
+               "status QT-…" -> under approval, or the Sales Order + PDF link once the Admin has converted it.
   salesperson  items + customer details -> draft -> SUBMIT -> estimate sent for approval, EST number back;
                "orders" -> their Sales Orders (web page, PDF download).
   admin        uploads a price list (preview, then YES updates/creates Books items); order list.
@@ -414,7 +414,7 @@ MENU_TEXT = ("How can I help? (Main aapki kaise madad karun?)\n"
 _GREETING = re.compile(r"^\s*(h+i+|hello+|hel+o|hey+|namaste|namaskar|good\s+(morning|afternoon|evening)|"
                        r"menu|main menu|start|help|options?)\s*[!.?]*\s*$", re.I)
 _MENU_WORD = re.compile(r"^\s*(menu|main menu|options?|start over)\s*[!.?]*\s*$", re.I)
-_ORDER_REF = re.compile(r"\b(SO|EST)\s*[-/#]?\s*(\d{2,8})\b", re.I)
+_ORDER_REF = re.compile(r"\b(SO|EST|QT)\s*[-/#]?\s*(\d{2,8})\b", re.I)   # Books numbers estimates QT-000041
 _ORDER_STATUS_Q = re.compile(r"\b(order status|status of (?:my |the )?order|where is my order|track(?:ing)? (?:my )?order|"
                              r"kab (?:aayega|milega|aaega))\b", re.I)
 
@@ -442,6 +442,13 @@ def menu_reply(state=None):
     r = siq(MENU_TEXT)
     r["suggestions"] = list(MENU_OPTIONS)        # [VERIFY] how SalesIQ shows these on WhatsApp; numbers always work
     return r
+
+
+def is_menu_label(text, role):
+    """True when the text is exactly one of this role's menu buttons (e.g. a tap on "Place new order")."""
+    t = (text or "").strip().lower().strip(" .!")
+    labels = [label for _, label in ROLE_MENUS[role]] if role in ROLE_MENUS else MENU_OPTIONS
+    return t in {label.lower() for label in labels}
 
 
 def role_menu_choice(text, role):
@@ -537,19 +544,27 @@ def order_status(state, text):
             return handoff(state, "order status - could not get an order number",
                            "I'll ask the RK Steel team to check your order. They'll reply in this chat.")
         state["awaiting"] = "order_ref"
-        return siq("Please send the Sales Order or estimate number, e.g. SO-00123 or EST-00045.")
+        return siq("Please send the Sales Order or estimate number, e.g. SO-00123 or QT-000045.")
     state["awaiting"], state["order_ref_asks"] = None, 0
-    kind = (m.group(1) or "SO").upper()
-    ref = f"{kind}-{m.group(2).zfill(5)}"
+    prefix = (m.group(1) or "").upper()
+    digits = m.group(2)
+    ref = f"{prefix}-{digits}" if prefix else digits
     if not books_configured():
         return handoff(state, "order status " + ref, "I'll ask the RK Steel team to check " + ref + ". They'll reply here.")
     so = {}
     try:
         w = BooksWriter(note=_books_note)
-        row = w.find_salesorder(ref) if kind == "SO" else w.find_estimate(ref)
+        # The number is matched by its value, so QT-18, QT-000018 and EST-18 all find QT-000018.
+        # A bare number is tried as a Sales Order first, then as an estimate.
+        row, kind = {}, "SO"
+        if prefix in ("", "SO"):
+            row = w.find_salesorder(f"SO-{digits}" if not prefix else ref)
+        if not row and prefix != "SO":
+            row, kind = w.find_estimate(ref), "EST"
         if not row:
             state["awaiting"] = "order_ref"
-            return siq(f"I couldn't find {ref}. Please check the number and send it again (e.g. SO-00123 or EST-00045).")
+            return siq(f"I couldn't find {ref}. Please check the number and send it again (e.g. SO-00123 or QT-000045).")
+        ref = str(row.get("estimate_number" if kind == "EST" else "salesorder_number") or ref)
         if state.get("role") == "customer" and ref not in (state.get("my_estimates") or []):
             contact = w._call("GET", f"/contacts/{row.get('customer_id')}").get("contact", {}) or {}
             if not _phone_matches(contact, state.get("phone") or ""):
@@ -2418,6 +2433,8 @@ def process(payload, state, event_id=""):
     if _MENU_WORD.search(text) or (_GREETING.search(text) and not state.get("lines") and not state.get("photo_job")
                                    and state.get("awaiting") in (None, "menu")):
         return menu_reply(state)
+    if state.get("awaiting") not in (None, "menu") and is_menu_label(text, role):
+        state["awaiting"] = "menu"            # a menu button tapped mid-question: open that option instead
     if state.get("awaiting") == "menu" and role == "salesperson":
         choice = role_menu_choice(text, role)
         if choice == "new":
@@ -2426,7 +2443,7 @@ def process(payload, state, event_id=""):
                        "you have them.")
         if choice == "status":
             state["awaiting"], state["order_ref_asks"] = "order_ref", 0
-            return siq("Send the estimate or Sales Order number, e.g. EST-00045 or SO-00123.")
+            return siq("Send the estimate or Sales Order number, e.g. QT-000045 or SO-00123.")
         if choice == "orders":
             state["awaiting"] = None
             return siq(orders_link_text(state))
@@ -2438,7 +2455,7 @@ def process(payload, state, event_id=""):
         choice = menu_choice(text)
         if choice == "status":
             state["awaiting"], state["order_ref_asks"] = "order_ref", 0
-            return siq("Please send the Sales Order or estimate number, e.g. SO-00123 or EST-00045.")
+            return siq("Please send the Sales Order or estimate number, e.g. SO-00123 or QT-000045.")
         if choice == "new":
             state["awaiting"] = None
             return siq("Please send your requirement - items, sizes and quantities - as text or a photo. "
@@ -2684,7 +2701,7 @@ _STATUS_HINT = re.compile(r"\b(status|track|kya hua|kab|kahan|where|update|appro
 
 
 def is_status_question(text):
-    """'status EST-00045', 'EST-45', 'SO 123 kahan hai' (a reference with a status word, or the reference alone)."""
+    """'status QT-000045', 'QT-45', 'SO 123 kahan hai' (a reference with a status word, or the reference alone)."""
     m = _ORDER_REF.search(text or "")
     if not m:
         return False
@@ -2780,7 +2797,7 @@ def internal_ops(payload, state, text, files):
 
     if _MENU_WORD.search(text) or _GREETING.search(text) or not text:
         return menu_reply(state)
-    if state.get("awaiting") == "order_ref" or is_status_question(text):
+    if (state.get("awaiting") == "order_ref" and not is_menu_label(text, role)) or is_status_question(text):
         reply = order_status(state, text)
         return reply
     choice = role_menu_choice(text, role)          # internal users: a bare 1/2/3 always means the menu option
@@ -2792,7 +2809,7 @@ def internal_ops(payload, state, text, files):
                    "optionally Unit. You'll see a preview of every change before anything is updated in Zoho Books.")
     if choice in ("find", "status") or re.search(r"\b(find|search|status)\b", low):
         state["awaiting"], state["order_ref_asks"] = "order_ref", 0
-        return siq("Send the Sales Order or estimate number, e.g. SO-00123 or EST-00045.")
+        return siq("Send the Sales Order or estimate number, e.g. SO-00123 or QT-000045.")
     return menu_reply(state)
 
 
