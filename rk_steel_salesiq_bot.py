@@ -560,9 +560,9 @@ def order_status(state, text):
         asks = state.get("order_ref_asks", 0) + 1
         state["order_ref_asks"] = asks
         if asks > 2:
-            state["awaiting"] = None
-            return handoff(state, "order status - could not get an order number",
-                           "I'll ask the RK Steel team to check your order. They'll reply in this chat.")
+            state["awaiting"], state["order_ref_asks"] = None, 0
+            return siq("I still couldn't find an order number in your message. You can find it on your estimate or "
+                       "order PDF (e.g. SO-00123 or QT-000045).\nSend MENU for options, or 'call me' to talk to our team.")
         state["awaiting"] = "order_ref"
         return siq("Please send the Sales Order or estimate number, e.g. SO-00123 or QT-000045.")
     state["awaiting"], state["order_ref_asks"] = None, 0
@@ -588,17 +588,21 @@ def order_status(state, text):
         if state.get("role") == "customer" and ref not in (state.get("my_estimates") or []):
             contact = w._call("GET", f"/contacts/{row.get('customer_id')}").get("contact", {}) or {}
             if not _phone_matches(contact, state.get("phone") or ""):
-                return handoff(state, f"order status {ref}: sender's number is not on the customer record",
-                               "For your security I can only share order details with the customer's registered "
-                               "number. I've asked the RK Steel team to help you here.")
+                # Not this customer's order: say so (without confirming it exists) and let them try another number.
+                LOG.info("Order status %s refused: sender's number is not on the customer record", ref)
+                state["awaiting"] = "order_ref"
+                return siq(f"I couldn't find {ref} for your WhatsApp number. I can only show orders registered "
+                           "to the number you're messaging from.\nPlease check the number and send it again, "
+                           "send MENU for options, or 'call me' to talk to our team.")
         if kind == "EST" and str(row.get("status", "")).lower() not in ("draft", "pending_approval", "declined", "expired"):
             so = w.salesorder_for_estimate(row)
             if so:
                 sync_payment_to_salesorder(w, row, so)
     except Exception as exc:
         LOG.error("Order status lookup failed: %s", type(exc).__name__)
-        return handoff(state, "order status " + ref + " (lookup failed)",
-                       "I couldn't check " + ref + " right now. The RK Steel team will reply here.")
+        state["awaiting"] = "order_ref"
+        return siq(f"I couldn't check {ref} just now. Please send the number again in a minute, "
+                   "or send 'call me' to talk to our team.")
     if kind == "EST":
         st = str(row.get("status", "")).lower()
         head = [f"Estimate {ref} - {row.get('customer_name', '')}".rstrip(" -"), f"Date: {row.get('date', '-')}"]
