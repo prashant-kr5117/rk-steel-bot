@@ -794,6 +794,10 @@ class BooksWriter:
             return r.content
         return None
 
+    def confirm_salesorder(self, salesorder_id):
+        """Draft -> Confirmed (Books' 'Mark as Confirmed'; the API calls it status 'open')."""
+        self._call("POST", f"/salesorders/{salesorder_id}/status/open")
+
     def set_salesorder_field(self, salesorder_id, api_name, value, so=None):
         """Update one custom field on a Sales Order.
         1) PUT /salesorders/{id} with customer_id (required by Books) + custom_fields by api_name

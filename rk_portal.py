@@ -45,6 +45,8 @@ def portal_settings():
             "hours": max(1, min(24 * 7, int(os.getenv("PORTAL_LINK_HOURS", "12") or 12))),
             "pdf_hours": max(1, min(24 * 30, int(os.getenv("PDF_LINK_HOURS", "72") or 72))),
             "field": os.getenv("DISPATCH_STATUS_FIELD", "cf_dispatch_status").strip(),
+            # Dispatch status buttons are switched off for now (only "Confirm order" is offered); set 1 to bring them back.
+            "dispatch_buttons": os.getenv("PORTAL_DISPATCH_BUTTONS", "0").strip().lower() in ("1", "true", "yes", "on"),
             "statuses": statuses,
             "base": os.getenv("PUBLIC_BASE_URL", "").rstrip("/")}
 
@@ -307,11 +309,20 @@ def detail_page(token, claims, so_id, msg="", err=""):
     base = f"/p/{token}"
     edit = ""
     if _can_edit(claims):
+        if str(so.get("status", "")).lower() == "draft":
+            edit += (f"<div class=card><h2>Order</h2><p class=note>Confirm this Sales Order in Zoho Books.</p>"
+                     f"<form method=post action='{base}/so/{_e(so_id)}/confirm' class=sgrid "
+                     f"onsubmit=\"setTimeout(()=>this.querySelectorAll('button').forEach(b=>b.disabled=true),0)\">"
+                     f"<button class=sbtn>✓ Confirm order</button></form></div>")
+        elif str(so.get("status", "")).lower() not in ("void", "pending_approval"):
+            edit += ("<div class=card><h2>Order</h2><button class='sbtn on' type=button disabled>✓ Confirmed</button>"
+                     "</div>")
+    if _can_edit(claims) and s["dispatch_buttons"]:
         # One button per Books option: tapping it saves that status straight away. The current one is shown, not tappable.
         buttons = "".join(
             f"<button class='sbtn on t-{_slug(st)}' type=button disabled>✓ {_e(st)}</button>" if st.lower() == ds.lower()
             else f"<button class=sbtn name=status value='{_e(st)}'>{_e(st)}</button>" for st in statuses)
-        edit = (f"<div class=card><h2>Dispatch status</h2><p class=note>Tap a status to update it in Zoho Books.</p>"
+        edit += (f"<div class=card><h2>Dispatch status</h2><p class=note>Tap a status to update it in Zoho Books.</p>"
                 f"<form method=post action='{base}/so/{_e(so_id)}/status' class=sgrid "
                 f"onsubmit=\"setTimeout(()=>this.querySelectorAll('button').forEach(b=>b.disabled=true),0)\">{buttons}</form></div>")
     body = ((f"<div class=ok>{_e(msg)}</div>" if msg else "") + (f"<div class=err>{_e(err)}</div>" if err else "") +
@@ -333,9 +344,30 @@ def detail_page(token, claims, so_id, msg="", err=""):
     return _page(str(so.get("salesorder_number") or "Sales Order"), claims, body)
 
 
+def confirm_order(token, claims, so_id):
+    """Draft Sales Order -> Confirmed in Books, with a history note of who did it."""
+    if not _can_edit(claims):
+        return _page("Sales Order", claims, "<div class=err>You can view this order but not change it.</div>", 403)
+    w = BooksWriter(note=_note)
+    try:
+        so = w.salesorder(so_id)
+        if not so or not _mine(claims, so):
+            return _page("Sales Order", claims, "<div class=err>Sales order not found.</div>", 404)
+        if str(so.get("status", "")).lower() != "draft":
+            return redirect(f"/p/{token}/so/{so_id}", 303)          # already confirmed (e.g. double tap)
+        w.confirm_salesorder(so_id)
+    except BooksError as exc:
+        LOG.error("Confirm Sales Order failed: %s", exc.detail[:200])
+        return detail_page(token, claims, so_id, err="Could not confirm: " + exc.user_message)
+    w.comment_salesorder(so_id, f"Confirmed by {claims.get('n') or claims.get('r')} …{claims.get('ph', '')} "
+                                "via WhatsApp order list")
+    LOG.info("Sales Order %s confirmed by %s", so.get("salesorder_number"), claims.get("r"))
+    return redirect(f"/p/{token}/so/{so_id}?done=confirmed", 303)
+
+
 def update_status(token, claims, so_id, form):
     s = portal_settings()
-    if not _can_edit(claims):
+    if not _can_edit(claims) or not s["dispatch_buttons"]:
         return _page("Sales Order", claims, "<div class=err>You can view this order but not change it.</div>", 403)
     new = (form.get("status") or "").strip()
     statuses, _ = dispatch_statuses()
@@ -397,7 +429,11 @@ def handle(request, path):
         so_id = parts[1]
         if len(parts) == 2 and request.method == "GET":
             done = request.args.get("done", "")
-            return detail_page(token, claims, so_id, msg=f"Dispatch status updated to {done}." if done else "")
+            msg = "Sales Order confirmed in Zoho Books." if done == "confirmed" else \
+                f"Dispatch status updated to {done}." if done else ""
+            return detail_page(token, claims, so_id, msg=msg)
+        if len(parts) == 3 and parts[2] == "confirm" and request.method == "POST":
+            return confirm_order(token, claims, so_id)
         if len(parts) == 3 and parts[2] == "pdf":
             try:
                 so = BooksWriter(note=_note).salesorder(so_id)

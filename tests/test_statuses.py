@@ -4,7 +4,7 @@ D = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert
 sys.dont_write_bytecode = True; sys.stdout.reconfigure(encoding="utf-8")
 os.environ.update(ZOHO_BOOKS_ORG_ID="1", ZOHO_CLIENT_ID="c", ZOHO_CLIENT_SECRET="c" * 20, ZOHO_BOOKS_REFRESH_TOKEN="r",
                   PUBLIC_BASE_URL="https://x", PORTAL_SECRET="p" * 30,
-                  DISPATCH_STATUSES="Pending,Packed,Delivered")
+                  DISPATCH_STATUSES="Pending,Packed,Delivered", PORTAL_DISPATCH_BUTTONS="1")
 import flask
 import rk_catalogue as c, rk_portal as p
 
