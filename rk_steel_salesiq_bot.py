@@ -254,6 +254,24 @@ def attachments(payload):
     return out
 
 MEDIA_TYPES = {"file", "files", "image", "photo", "document", "attachment", "media", "video", "audio", "voice", "sticker"}
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".bmp")
+
+def is_image_attachment(f):
+    """A photo, whether the channel gives a MIME type ('image/jpeg'), a bare kind ('image', 'photo') or only a file name."""
+    ctype, name = str(f.get("type", "")).lower(), str(f.get("name", "")).lower()
+    return ctype.startswith("image") or ctype == "photo" or name.endswith(IMAGE_EXTENSIONS)
+
+def _sniff_image(head):
+    """MIME type from the first bytes of a file, or '' if it is not a known image."""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG"):
+        return "image/png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return ""
 
 def message_type(payload):
     return str(_dict(payload.get("message")).get("type", "")).lower()
@@ -1084,7 +1102,9 @@ def download_image(url):
     try:
         r = requests.get(url, timeout=float(os.getenv("ATTACHMENT_TIMEOUT_SECONDS", "4")), stream=True)
         ctype = r.headers.get("Content-Type", "").split(";")[0].strip().lower()
-        if r.status_code != 200 or not ctype.startswith("image/"):
+        # Some file servers send a generic type (application/octet-stream); the image bytes decide then.
+        generic = ctype in ("", "application/octet-stream", "binary/octet-stream", "application/binary")
+        if r.status_code != 200 or not (ctype.startswith("image/") or generic):
             LOG.warning("Attachment download not usable: HTTP %s, type %r", r.status_code, ctype)
             _cb_note("photo-download", r.status_code, int((time.time() - t0) * 1000), f"not usable, type {ctype!r}")
             return None
@@ -1094,6 +1114,12 @@ def download_image(url):
             if len(data) > MAX_IMAGE_BYTES:
                 LOG.warning("Attachment larger than %d bytes; not read", MAX_IMAGE_BYTES)
                 _cb_note("photo-download", 413, int((time.time() - t0) * 1000), "image too large")
+                return None
+        if not ctype.startswith("image/"):
+            ctype = _sniff_image(data[:16])
+            if not ctype:
+                LOG.warning("Attachment download is not an image (sent as a generic file type)")
+                _cb_note("photo-download", 415, int((time.time() - t0) * 1000), "not an image")
                 return None
         LOG.info("Attachment downloaded: %d bytes, %s, in %d ms", len(data), ctype, int((time.time() - t0) * 1000))
         return ctype, base64.b64encode(data).decode("ascii")
@@ -2388,7 +2414,7 @@ def process(payload, state, event_id=""):
     if files:
         state.setdefault("attachments", []).extend({k: v for k, v in f.items() if k != "url"} for f in files)
         # Photos: read them now with the AI (the SalesIQ link expires within minutes).
-        photo = next((f for f in files if f.get("type", "").startswith("image/") and f.get("url")), None)
+        photo = next((f for f in files if is_image_attachment(f) and f.get("url")), None)
         if photo and ai_enabled() and state.get("awaiting") != "summary_confirm":
             request_id = str(_dict(payload.get("request")).get("id") or "")
             start_photo_job(state, photo, text, request_id)
@@ -2402,6 +2428,10 @@ def process(payload, state, event_id=""):
             request_id = str(_dict(payload.get("request")).get("id") or "")
             start_sheet_job(state, sheet, sheet_kind(sheet), text, request_id)
             return siq(SHEET_ACK, "pending" if (request_id and callbacks_configured()) else "reply")
+        LOG.warning("Attachment not read by the bot: msg_type=%r ai=%s awaiting=%r files=%s", message_type(payload),
+                    ai_enabled(), state.get("awaiting"),
+                    [{"type": f.get("type", ""), "name": f.get("name", "")[-40:], "has_url": bool(f.get("url"))}
+                     for f in files])
         ev = _base_event("rksteel.inbound.attachment", payload, state, event_id)
         ev["attachments"], ev["caption"] = files, text
         key = "att:" + state["enquiry_id"] + ":" + (event_id or _h(json.dumps(files, sort_keys=True)))
