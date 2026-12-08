@@ -754,10 +754,12 @@ If asked to go "one by one" ("ek ek karke"), ask about one item per message."""
 _PRICE_TALK = re.compile(r"(₹|\brs\.?\s*\d|\binr\s*\d|\d[\d,.]*\s*(?:/-|rupees?|rs\b|per\s*(?:kg|mt|ton)))", re.I)
 
 def ai_settings():
+    # Provider and model default to the values RK Steel ran with (openai / gpt-6-luna) when the Catalyst settings
+    # are missing - they were wiped once and AI silently switched off. AI_PROVIDER / AI_MODEL still override.
     return {"enabled": os.getenv("AI_ENABLED", "false").strip().lower() == "true",
-            "provider": os.getenv("AI_PROVIDER", "").strip().lower(),
+            "provider": (os.getenv("AI_PROVIDER", "").strip() or "openai").lower(),
             "key": os.getenv("OPENAI_API_KEY", "").strip(),
-            "model": os.getenv("AI_MODEL", "").strip(),
+            "model": os.getenv("AI_MODEL", "").strip() or "gpt-6-luna",
             "timeout": float(os.getenv("AI_TIMEOUT_SECONDS", "8")),
             # Optional, e.g. "low": asks reasoning models to think less, for faster replies.
             # Leave empty unless the model supports it (OpenAI returns HTTP 400 otherwise).
